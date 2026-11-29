@@ -35,6 +35,10 @@ pub(crate) fn create_router_with_conditions(
             post(crate::auth::register_with_username)
                 .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
         )
+        .route(
+            "/api/auth/recover",
+            post(crate::auth::recover_password).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .merge(protected_routes(verifier.clone()))
         .layer(axum::Extension(verifier))
         .fallback(|| async { crate::error::AppError::NotFound })
@@ -85,6 +89,10 @@ fn protected_routes(verifier: crate::auth::AuthVerifier) -> Router<AppState> {
         .route(
             "/api/profile/avatar",
             post(users::upload_avatar).layer(axum::extract::DefaultBodyLimit::max(5 * 1024 * 1024)),
+        )
+        .route(
+            "/api/account/recovery-code",
+            post(crate::auth::rotate_recovery_code),
         )
         .route("/api/account", delete(users::delete_account))
         .route(
