@@ -129,6 +129,22 @@ impl Validate for UpdateUser {
         if let Some(name) = &self.full_name {
             nonempty(name, "full_name", 255)?;
         }
+        if let Some(avatar) = &self.avatar_url {
+            let trimmed = avatar.trim();
+            let allowed_scheme = trimmed.starts_with("https://")
+                || trimmed.starts_with("/uploads/avatars/")
+                || trimmed.starts_with("http://localhost")
+                || trimmed.starts_with("http://127.0.0.1");
+            if trimmed.is_empty()
+                || trimmed.len() > 512
+                || trimmed.chars().any(char::is_control)
+                || !allowed_scheme
+            {
+                return Err(AppError::bad_request(
+                    "avatar_url must be a valid HTTPS or owned avatar URL (at most 512 bytes)",
+                ));
+            }
+        }
         Ok(())
     }
 }

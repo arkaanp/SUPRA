@@ -211,24 +211,28 @@ pub async fn upload_avatar(
         .await
         .map_err(|_| AppError::Unavailable)??;
     let mut tx = state.pool.begin().await?;
-    // Serialize replacement for an existing profile, including concurrent uploads.
+    // Serialize replacement for an existing profile, including concurrent uploads,
+    // without failing with 404 when a newly signed-up user has no users row yet.
     let previous: Option<String> =
-        sqlx::query_scalar("SELECT avatar_url FROM users WHERE id = $1 FOR UPDATE")
+        sqlx::query_scalar::<_, Option<String>>("SELECT avatar_url FROM users WHERE id = $1 FOR UPDATE")
             .bind(user.id)
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
 
     let dir = avatars_dir();
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|_| AppError::bad_request("Failed to prepare avatar storage directory"))?;
+    tokio::fs::create_dir_all(&dir).await.map_err(|error| {
+        tracing::error!(error = %error, "Failed to prepare avatar storage directory");
+        AppError::Unavailable
+    })?;
 
     let filename = format!("{}_{}.png", user.id, Uuid::new_v4());
     let file_path = dir.join(&filename);
 
-    tokio::fs::write(&file_path, &bytes)
-        .await
-        .map_err(|_| AppError::bad_request("Failed to save uploaded avatar"))?;
+    tokio::fs::write(&file_path, &bytes).await.map_err(|error| {
+        tracing::error!(error = %error, "Failed to write uploaded avatar");
+        AppError::Unavailable
+    })?;
 
     let avatar_url = format!("{origin}/uploads/avatars/{filename}");
 
@@ -254,7 +258,10 @@ pub async fn upload_avatar(
             return Err(error.into());
         }
     };
-    tx.commit().await?;
+    if let Err(error) = tx.commit().await {
+        let _ = tokio::fs::remove_file(&file_path).await;
+        return Err(error.into());
+    }
     remove_owned_avatar(previous.as_deref(), &origin, user.id).await;
 
     Ok(Json(updated))
@@ -347,13 +354,34 @@ pub async fn delete_account(
                 supabase_url.trim_end_matches('/'),
                 user.id
             );
-            if let Ok(client) = reqwest::Client::builder().build() {
-                let _ = client
+            if let Ok(client) = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(8))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+            {
+                match client
                     .delete(&admin_url)
                     .header("apikey", service_role_key)
                     .bearer_auth(service_role_key)
                     .send()
-                    .await;
+                    .await
+                {
+                    Ok(resp) if !resp.status().is_success() => {
+                        tracing::warn!(
+                            status = %resp.status(),
+                            user_id = %user.id,
+                            "Supabase Auth admin user deletion returned non-success status"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            user_id = %user.id,
+                            "Supabase Auth admin user deletion request failed"
+                        );
+                    }
+                    Ok(_) => {}
+                }
             }
         }
     }

@@ -24,7 +24,10 @@ impl AppError {
 impl From<sqlx::Error> for AppError {
     fn from(error: sqlx::Error) -> Self {
         match &error {
-            sqlx::Error::PoolTimedOut => Self::Unavailable,
+            sqlx::Error::PoolTimedOut
+            | sqlx::Error::Io(_)
+            | sqlx::Error::Tls(_)
+            | sqlx::Error::Protocol(_) => Self::Unavailable,
             sqlx::Error::RowNotFound => Self::NotFound,
             sqlx::Error::Database(db_error) => match db_error.code().as_deref() {
                 Some("57014" | "55P03") => Self::Unavailable,

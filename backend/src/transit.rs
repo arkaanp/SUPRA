@@ -89,25 +89,33 @@ impl Itinerary {
             .iter()
             .map(|l| {
                 if l.mode == "WALK" {
-                    format!(
-                        "Walk approximately {:.0} m: {} → {} (walking link, not street navigation)",
-                        l.distance_km * 1000.,
-                        l.from,
-                        l.to
-                    )
+                    let dist = if l.distance_km >= 1.0 {
+                        format!("{:.1} km", l.distance_km)
+                    } else {
+                        format!("{:.0} m", l.distance_km * 1000.)
+                    };
+                    format!("Walk ~{dist}: {} → {}", l.from, l.to)
                 } else {
+                    let clean_line = l
+                        .line
+                        .strip_prefix(&format!("{}:", l.mode))
+                        .or_else(|| l.line.strip_prefix(&format!("{} ", l.mode)))
+                        .unwrap_or(&l.line);
+                    let label = if clean_line.is_empty() {
+                        l.mode.clone()
+                    } else {
+                        format!("{} {}", l.mode, clean_line)
+                    };
                     format!(
-                        "{} {}: board {} at {}; alight {} at {}{}",
-                        l.mode,
-                        l.line,
+                        "{label}: board {} at {}; alight {} at {}{}",
                         l.from,
                         wib(l.departure_at),
                         l.to,
                         wib(l.arrival_at),
                         if l.estimated {
-                            " (frequency estimate)"
+                            " (est.)"
                         } else {
-                            " (timetable)"
+                            ""
                         }
                     )
                 }
@@ -490,10 +498,13 @@ impl TransitService {
                     .as_array()?
                     .iter()
                     .find(|v| v["tripNumber"] == trip && v["lineCode"] == line)?;
-                // At the destination station use that station's own time, never the
-                // origin row's estimatedArrival (which may refer to the terminus).
-                let arr = midnight(date)
-                    + Duration::seconds(clock(dest["estimatedDeparture"].as_str()?)?);
+                // At the destination station use that station's own time; fall back to
+                // estimatedArrival when the destination is the train's terminus.
+                let dest_time = dest["estimatedDeparture"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| dest["estimatedArrival"].as_str().filter(|s| !s.is_empty()))?;
+                let arr = midnight(date) + Duration::seconds(clock(dest_time)?);
                 (arr > dep && arr - dep < Duration::hours(4)).then_some((dep, arr))
             })
             .min_by_key(|(_, arrival)| *arrival)

@@ -74,31 +74,13 @@ impl AuthVerifier {
         let kid = header
             .kid
             .ok_or_else(|| anyhow::anyhow!("Missing signing key ID"))?;
-        let mut cache = self.cache.write().await;
-        // Rate-limit unknown-key refreshes: a forged kid must not trigger a
-        // new outbound JWKS request on every incoming HTTP request.
-        let refresh = cache.as_ref().is_none_or(|(at, keys)| {
-            at.elapsed() >= Duration::from_secs(300)
-                || (keys.find(&kid).is_none() && at.elapsed() >= Duration::from_secs(30))
-        });
-        if refresh {
-            let keys = self
-                .client
-                .get(&self.jwks_url)
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<JwkSet>()
-                .await?;
-            *cache = Some((Instant::now(), keys));
+        let jwk = self.resolve_jwk(&kid).await?;
+        if let Some(use_) = &jwk.common.public_key_use {
+            anyhow::ensure!(
+                matches!(use_, jsonwebtoken::jwk::PublicKeyUse::Signature),
+                "Key is not intended for signatures"
+            );
         }
-        // Refresh once on unknown kids to support key rotation; still fail closed.
-        let jwk = cache
-            .as_ref()
-            .unwrap()
-            .1
-            .find(&kid)
-            .ok_or_else(|| anyhow::anyhow!("Unknown signing key"))?;
         if let Some(alg) = jwk.common.key_algorithm {
             anyhow::ensure!(
                 matches!(
@@ -109,10 +91,62 @@ impl AuthVerifier {
                 "Signing algorithm mismatch"
             );
         }
-        let key = DecodingKey::from_jwk(jwk)?;
+        let key = DecodingKey::from_jwk(&jwk)?;
         let validation = self.validation(header.alg);
         let claims = decode::<Claims>(token, &key, &validation)?.claims;
         user_from_claims(claims)
+    }
+
+    async fn resolve_jwk(&self, kid: &str) -> anyhow::Result<jsonwebtoken::jwk::Jwk> {
+        // Fast path: shared read lock avoids serializing concurrent authenticated requests.
+        {
+            let cache = self.cache.read().await;
+            if let Some((at, keys)) = cache.as_ref() {
+                if at.elapsed() < Duration::from_secs(300) {
+                    if let Some(jwk) = keys.find(kid) {
+                        return Ok(jwk.clone());
+                    }
+                    if at.elapsed() < Duration::from_secs(30) {
+                        anyhow::bail!("Unknown signing key");
+                    }
+                }
+            }
+        }
+        // Slow path: acquire write lock only when refreshing or rotating keys.
+        let mut cache = self.cache.write().await;
+        let refresh = cache.as_ref().is_none_or(|(at, keys)| {
+            at.elapsed() >= Duration::from_secs(300)
+                || (keys.find(kid).is_none() && at.elapsed() >= Duration::from_secs(30))
+        });
+        if refresh {
+            match self.fetch_jwks().await {
+                Ok(keys) => *cache = Some((Instant::now(), keys)),
+                Err(error) => {
+                    if let Some((_, existing)) = cache.as_ref() {
+                        if let Some(jwk) = existing.find(kid) {
+                            tracing::warn!(error = %error, "JWKS refresh failed; using cached signing key");
+                            return Ok(jwk.clone());
+                        }
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        cache
+            .as_ref()
+            .and_then(|(_, keys)| keys.find(kid).cloned())
+            .ok_or_else(|| anyhow::anyhow!("Unknown signing key"))
+    }
+
+    async fn fetch_jwks(&self) -> anyhow::Result<JwkSet> {
+        Ok(self
+            .client
+            .get(&self.jwks_url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<JwkSet>()
+            .await?)
     }
 
     fn validation(&self, algorithm: Algorithm) -> Validation {

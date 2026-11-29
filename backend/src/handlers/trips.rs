@@ -27,14 +27,14 @@ pub async fn create_trip(
             start_latitude, start_longitude, destination_latitude, destination_longitude, confirmed_at,
             transport_mode, active_until, route_waypoints)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $10 THEN now() ELSE NULL END,
-            $11, CASE WHEN $10 THEN now()+interval '4 hours' ELSE NULL END, $12)
+            $11, CASE WHEN $10 THEN GREATEST(now(), $5) + interval '4 hours' ELSE NULL END, $12)
         RETURNING *
         "#,
     )
     .bind(user.id)
-    .bind(payload.name)
-    .bind(payload.start_location)
-    .bind(payload.destination)
+    .bind(payload.name.trim())
+    .bind(payload.start_location.trim())
+    .bind(payload.destination.trim())
     .bind(payload.planned_departure)
     .bind(payload.start_latitude)
     .bind(payload.start_longitude)
@@ -117,14 +117,15 @@ pub async fn update_trip(
         SET name = COALESCE($1, name),
             start_location = COALESCE($2, start_location),
             destination = COALESCE($3, destination),
-            planned_departure = COALESCE($4, planned_departure)
+            planned_departure = COALESCE($4, planned_departure),
+            last_checked_at = CASE WHEN $4 IS NOT NULL THEN NULL ELSE last_checked_at END
         WHERE id = $5 AND user_id = $6
         RETURNING *
         "#,
     )
-    .bind(payload.name)
-    .bind(payload.start_location)
-    .bind(payload.destination)
+    .bind(payload.name.as_deref().map(str::trim))
+    .bind(payload.start_location.as_deref().map(str::trim))
+    .bind(payload.destination.as_deref().map(str::trim))
     .bind(payload.planned_departure)
     .bind(id)
     .bind(user.id)

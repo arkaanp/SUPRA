@@ -16,7 +16,7 @@ mod validation;
 
 use axum::Router;
 use db::AppState;
-use routes::create_router;
+use routes::create_router_with_conditions;
 use std::net::SocketAddr;
 use tower_http::cors::CorsLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -66,27 +66,29 @@ async fn main() {
     };
 
     if command.as_deref() == Some("migrate") {
-        if let Err(sqlx::migrate::MigrateError::VersionMismatch(version)) =
-            db::MIGRATOR.run(&state.pool).await
-        {
-            tracing::warn!(
-                version,
-                "Detected migration checksum mismatch (e.g. CRLF vs LF line endings); syncing _sqlx_migrations checksums"
-            );
-            for migration in db::MIGRATOR.iter() {
-                let _ = sqlx::query(
-                    "UPDATE _sqlx_migrations SET checksum = $1 WHERE version = $2",
-                )
-                .bind(migration.checksum.as_ref())
-                .bind(migration.version)
-                .execute(&state.pool)
-                .await;
+        match db::MIGRATOR.run(&state.pool).await {
+            Ok(()) => {}
+            Err(sqlx::migrate::MigrateError::VersionMismatch(version)) => {
+                tracing::warn!(
+                    version,
+                    "Detected migration checksum mismatch (e.g. CRLF vs LF line endings); syncing _sqlx_migrations checksums"
+                );
+                for migration in db::MIGRATOR.iter() {
+                    let _ = sqlx::query(
+                        "UPDATE _sqlx_migrations SET checksum = $1 WHERE version = $2",
+                    )
+                    .bind(migration.checksum.as_ref())
+                    .bind(migration.version)
+                    .execute(&state.pool)
+                    .await;
+                }
+                db::MIGRATOR
+                    .run(&state.pool)
+                    .await
+                    .expect("Failed to apply migrations");
             }
+            Err(error) => panic!("Failed to apply migrations: {error}"),
         }
-        db::MIGRATOR
-            .run(&state.pool)
-            .await
-            .expect("Failed to apply migrations");
         tracing::info!("Database migrations applied");
         return;
     }
@@ -97,8 +99,9 @@ async fn main() {
     let verifier =
         auth::AuthVerifier::new(&supabase_url, &audience).expect("Invalid Supabase configuration");
     let conditions = std::sync::Arc::new(conditions::ConditionsService::from_env());
-    alerts::start(state.clone(), conditions);
-    let app: Router = create_router(state, verifier).layer(CorsLayer::permissive());
+    alerts::start(state.clone(), conditions.clone());
+    let app: Router =
+        create_router_with_conditions(state, verifier, conditions).layer(CorsLayer::permissive());
 
     let port = resolve_port(std::env::var("PORT").ok().as_deref());
     let addr = SocketAddr::from(([0, 0, 0, 0], port));

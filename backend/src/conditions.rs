@@ -221,39 +221,50 @@ impl ConditionsService {
                 (distance.is_finite() && distance <= 25.0).then_some((distance, station))
             })
             .collect();
+        let fresh_cutoff = Utc::now() - chrono::Duration::hours(MAX_AIR_AGE_HOURS);
         candidates.sort_by(|a, b| {
             let fresh = |s: &Value| {
                 s["datetimeLast"]["utc"]
                     .as_str()
                     .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-                    .is_some_and(|t| t > Utc::now() - chrono::Duration::hours(MAX_AIR_AGE_HOURS))
+                    .is_some_and(|t| t > fresh_cutoff)
             };
             fresh(b.1).cmp(&fresh(a.1)).then(a.0.total_cmp(&b.0))
         });
-        let mut stale = None;
-        // Bounded fan-out: examine the nearest three candidates, not all stations.
-        for (distance, station) in candidates.into_iter().take(3) {
+        let top: Vec<(f64, &Value)> = candidates.into_iter().take(3).collect();
+        // Fetch the nearest three candidate stations concurrently to avoid cumulative timeouts.
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, (distance, station)) in top.iter().enumerate() {
             let Some(id) = station["id"].as_u64() else {
                 continue;
             };
-            let Ok(latest) = self
-                .get(
-                    self.client
-                        .get(format!("{}/locations/{id}/latest", self.openaq))
-                        .header("X-API-Key", key)
-                        .query(&[("limit", "100")]),
-                )
-                .await
-            else {
-                continue;
-            };
-            if let Some(signal) = parse_air_quality(station, &latest, distance) {
-                if signal.status == "available" {
-                    return signal;
-                }
-                if stale.is_none() {
-                    stale = Some(signal);
-                }
+            let req = self
+                .client
+                .get(format!("{}/locations/{id}/latest", self.openaq))
+                .header("X-API-Key", key)
+                .query(&[("limit", "100")]);
+            let svc = self.clone();
+            let dist = *distance;
+            let station_owned = (*station).clone();
+            set.spawn(async move {
+                let latest = svc.get(req).await.ok()?;
+                parse_air_quality(&station_owned, &latest, dist).map(|sig| (idx, sig))
+            });
+        }
+        let mut results: Vec<(usize, Signal)> = Vec::new();
+        while let Some(res) = set.join_next().await {
+            if let Ok(Some(pair)) = res {
+                results.push(pair);
+            }
+        }
+        results.sort_by_key(|(idx, _)| *idx);
+        let mut stale = None;
+        for (_, signal) in results {
+            if signal.status == "available" {
+                return signal;
+            }
+            if stale.is_none() {
+                stale = Some(signal);
             }
         }
         stale.unwrap_or_else(|| {
@@ -497,7 +508,7 @@ fn parse_air_quality(station: &Value, latest: &Value, distance: f64) -> Option<S
             continue;
         }
         let value = reading["value"].as_f64()?;
-        if !value.is_finite() || value < 0.0 {
+        if !value.is_finite() || !(0.0..=2000.0).contains(&value) {
             continue;
         }
         let time = DateTime::parse_from_rfc3339(reading["datetime"]["utc"].as_str()?)
