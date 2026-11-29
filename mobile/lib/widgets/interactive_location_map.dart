@@ -1746,7 +1746,11 @@ Future<LatLng?> showLocationPickerSheet({
   LatLng? initialLocation,
   String title = 'Pilih lokasi di peta',
 }) async {
-  return (await showNamedLocationPickerSheet(context: context, initialLocation: initialLocation, title: title))?.point;
+  return (await showNamedLocationPickerSheet(
+    context: context,
+    initialLocation: initialLocation,
+    title: title,
+  ))?.point;
 }
 
 Future<({LatLng point, String name})?> showNamedLocationPickerSheet({
@@ -1754,12 +1758,6 @@ Future<({LatLng point, String name})?> showNamedLocationPickerSheet({
   LatLng? initialLocation,
   String title = 'Pilih lokasi di peta',
 }) async {
-  LatLng selected =
-      initialLocation ?? const LatLng(latitude: -6.2088, longitude: 106.8456);
-
-  final geocoder = GeocodingService();
-  String resolvedAddress = 'Mencari nama lokasi…';
-
   return showModalBottomSheet<({LatLng point, String name})>(
     context: context,
     isScrollControlled: true,
@@ -1767,320 +1765,332 @@ Future<({LatLng point, String name})?> showNamedLocationPickerSheet({
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: (context) {
-      final mapKey = GlobalKey<InteractiveLocationMapState>();
-      final searchCtrl = TextEditingController();
-      List<GeocodedPlace> searchResults = [];
+    builder: (_) =>
+        _LocationPicker(initialLocation: initialLocation, title: title),
+  );
+}
 
-      return StatefulBuilder(
-        builder: (context, setSheetState) {
-          void updateAddress(LatLng loc) {
-            geocoder.reverseGeocode(loc).then((addr) {
-              if (context.mounted && selected == loc) {
-                setSheetState(() => resolvedAddress = addr);
-              }
-            });
-          }
+class _LocationPicker extends StatefulWidget {
+  const _LocationPicker({required this.initialLocation, required this.title});
+  final LatLng? initialLocation;
+  final String title;
+  @override
+  State<_LocationPicker> createState() => _LocationPickerState();
+}
 
-          if (resolvedAddress == 'Mencari nama lokasi…') {
-            updateAddress(selected);
-          }
+class _LocationPickerState extends State<_LocationPicker> {
+  final mapKey = GlobalKey<InteractiveLocationMapState>();
+  final searchCtrl = TextEditingController();
+  final geocoder = GeocodingService();
+  late LatLng selected;
+  String resolvedAddress = 'Mencari nama lokasi…';
+  List<GeocodedPlace> searchResults = [];
 
-          return SafeArea(
-            child: SingleChildScrollView(
-              padding: EdgeInsets.only(
-                left: 16,
-                right: 16,
-                top: 12,
-                bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+  @override
+  void initState() {
+    super.initState();
+    selected =
+        widget.initialLocation ??
+        const LatLng(latitude: -6.2088, longitude: 106.8456);
+    updateAddress(selected);
+  }
+
+  Future<void> updateAddress(LatLng point) async {
+    final address = await geocoder.reverseGeocode(point);
+    if (mounted &&
+        selected == point &&
+        resolvedAddress == 'Mencari nama lokasi…') {
+      setState(() => resolvedAddress = address);
+    }
+  }
+
+  @override
+  void dispose() {
+    searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.only(
+          left: 16,
+          right: 16,
+          top: 12,
+          bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Grab handle.
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFCBD5E1),
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // Grab handle.
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFCBD5E1),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+            ),
+            const SizedBox(height: 12),
+
+            // Header.
+            Row(
+              children: [
+                const Icon(Icons.map, color: SupraTheme.brand),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    widget.title,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: SupraTheme.onSurface,
                     ),
                   ),
-                  const SizedBox(height: 12),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => Navigator.of(context).pop(),
+                  tooltip: 'Tutup',
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
 
-                  // Header.
-                  Row(
-                    children: [
-                      const Icon(Icons.map, color: SupraTheme.brand),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          title,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            color: SupraTheme.onSurface,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.of(context).pop(),
-                        tooltip: 'Tutup',
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-
-                  // Search input bar with autocomplete
-                  TextField(
-                    controller: searchCtrl,
-                    decoration: InputDecoration(
-                      hintText: 'Cari tempat, stasiun, atau jalan di Jakarta…',
-                      prefixIcon: const Icon(Icons.search, size: 20),
-                      suffixIcon: searchCtrl.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear, size: 18),
-                              onPressed: () {
-                                searchCtrl.clear();
-                                setSheetState(() => searchResults = []);
-                              },
-                            )
-                          : null,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                      ),
-                    ),
-                    onChanged: (text) async {
-                      if (text.trim().length >= 2) {
-                        final res = await geocoder.searchPlaces(
-                          text,
-                          remote: false,
-                        );
-                        if (context.mounted && searchCtrl.text == text) {
-                          setSheetState(() => searchResults = res);
-                        }
-                      } else {
-                        setSheetState(() => searchResults = []);
-                      }
-                    },
-                    onSubmitted: (text) async {
-                      try {
-                        final res = await geocoder.searchPlaces(text);
-                        if (context.mounted && searchCtrl.text == text) {
-                          setSheetState(() => searchResults = res);
-                          if (res.isEmpty) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Lokasi tidak ditemukan. Pilih di peta.',
-                                ),
-                              ),
-                            );
-                          }
-                        }
-                      } catch (error) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context)
-                              .showSnackBar(SnackBar(content: Text('$error')));
-                        }
-                      }
-                    },
-                  ),
-
-                  // Autocomplete dropdown suggestions
-                  if (searchResults.isNotEmpty)
-                    Container(
-                      margin: const EdgeInsets.only(top: 6),
-                      constraints: const BoxConstraints(maxHeight: 140),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: SupraTheme.divider),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x14000000),
-                            blurRadius: 6,
-                            offset: Offset(0, 2),
-                          ),
-                        ],
-                      ),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: searchResults.length,
-                        separatorBuilder: (context, _) =>
-                            const Divider(height: 1),
-                        itemBuilder: (context, i) {
-                          final place = searchResults[i];
-                          return ListTile(
-                            dense: true,
-                            visualDensity: VisualDensity.compact,
-                            leading: const Icon(
-                              Icons.location_on,
-                              size: 18,
-                              color: SupraTheme.brand,
-                            ),
-                            title: Text(
-                              place.name,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 12,
-                              ),
-                            ),
-                            subtitle: Text(
-                              place.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: SupraTheme.textSecondary,
-                              ),
-                            ),
-                            onTap: () {
-                              setSheetState(() {
-                                selected = place.point;
-                                resolvedAddress = place.displayName;
-                                searchResults = [];
-                                searchCtrl.text = place.name;
-                              });
-                              mapKey.currentState?.animateToLocation(
-                                place.point,
-                              );
-                            },
-                          );
+            // Search input bar with autocomplete
+            TextField(
+              controller: searchCtrl,
+              decoration: InputDecoration(
+                hintText: 'Cari tempat, stasiun, atau jalan di Jakarta…',
+                prefixIcon: const Icon(Icons.search, size: 20),
+                suffixIcon: searchCtrl.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear, size: 18),
+                        onPressed: () {
+                          searchCtrl.clear();
+                          setState(() => searchResults = []);
                         },
+                      )
+                    : null,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                ),
+              ),
+              onChanged: (text) async {
+                if (text.trim().length >= 2) {
+                  final res = await geocoder.searchPlaces(text, remote: false);
+                  if (context.mounted && searchCtrl.text == text) {
+                    setState(() => searchResults = res);
+                  }
+                } else {
+                  setState(() => searchResults = []);
+                }
+              },
+              onSubmitted: (text) async {
+                try {
+                  final res = await geocoder.searchPlaces(text);
+                  if (context.mounted && searchCtrl.text == text) {
+                    setState(() => searchResults = res);
+                    if (res.isEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Lokasi tidak ditemukan. Pilih di peta.',
+                          ),
+                        ),
+                      );
+                    }
+                  }
+                } catch (error) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text('$error')));
+                  }
+                }
+              },
+            ),
+
+            // Autocomplete dropdown suggestions
+            if (searchResults.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(top: 6),
+                constraints: const BoxConstraints(maxHeight: 140),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: SupraTheme.divider),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x14000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: searchResults.length,
+                  separatorBuilder: (context, _) => const Divider(height: 1),
+                  itemBuilder: (context, i) {
+                    final place = searchResults[i];
+                    return ListTile(
+                      dense: true,
+                      visualDensity: VisualDensity.compact,
+                      leading: const Icon(
+                        Icons.location_on,
+                        size: 18,
+                        color: SupraTheme.brand,
+                      ),
+                      title: Text(
+                        place.name,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12,
+                        ),
+                      ),
+                      subtitle: Text(
+                        place.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          color: SupraTheme.textSecondary,
+                        ),
+                      ),
+                      onTap: () {
+                        setState(() {
+                          selected = place.point;
+                          resolvedAddress = place.displayName;
+                          searchResults = [];
+                          searchCtrl.text = place.name;
+                        });
+                        mapKey.currentState?.animateToLocation(place.point);
+                      },
+                    );
+                  },
+                ),
+              ),
+            const SizedBox(height: 8),
+
+            // Quick preset landmark chips.
+            SizedBox(
+              height: 34,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: greaterJakartaLandmarks.length,
+                separatorBuilder: (context, index) => const SizedBox(width: 6),
+                itemBuilder: (context, i) {
+                  final landmark = greaterJakartaLandmarks[i];
+                  final isSelected = selected == landmark.point;
+                  return ChoiceChip(
+                    label: Text(
+                      landmark.name.split(' (').first,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: isSelected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: isSelected ? Colors.white : SupraTheme.onSurface,
                       ),
                     ),
-                  const SizedBox(height: 8),
-
-                  // Quick preset landmark chips.
-                  SizedBox(
-                    height: 34,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: greaterJakartaLandmarks.length,
-                      separatorBuilder: (context, index) =>
-                          const SizedBox(width: 6),
-                      itemBuilder: (context, i) {
-                        final landmark = greaterJakartaLandmarks[i];
-                        final isSelected = selected == landmark.point;
-                        return ChoiceChip(
-                          label: Text(
-                            landmark.name.split(' (').first,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: isSelected
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                              color: isSelected
-                                  ? Colors.white
-                                  : SupraTheme.onSurface,
-                            ),
-                          ),
-                          selected: isSelected,
-                          selectedColor: SupraTheme.brand,
-                          backgroundColor: const Color(0xFFF1F5F9),
-                          onSelected: (_) {
-                            setSheetState(() {
-                              selected = landmark.point;
-                              resolvedAddress = landmark.name;
-                            });
-                            mapKey.currentState?.animateToLocation(
-                              landmark.point,
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-
-                  // Interactive MapLibre Map (footer disabled to avoid duplicate address card below).
-                  InteractiveLocationMap(
-                    key: mapKey,
-                    selectedLocation: selected,
-                    showFooter: false,
-                    onLocationChanged: (newLoc) {
-                      setSheetState(() {
-                        selected = newLoc;
-                        resolvedAddress = 'Mencari nama lokasi…';
+                    selected: isSelected,
+                    selectedColor: SupraTheme.brand,
+                    backgroundColor: const Color(0xFFF1F5F9),
+                    onSelected: (_) {
+                      setState(() {
+                        selected = landmark.point;
+                        resolvedAddress = landmark.name;
                       });
-                      updateAddress(newLoc);
+                      mapKey.currentState?.animateToLocation(landmark.point);
                     },
-                    height: 200,
-                  ),
-                  const SizedBox(height: 10),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
 
-                  // Dynamic Resolved Address Card
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF8FAFC),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: SupraTheme.divider),
-                    ),
-                    child: Row(
+            // Interactive MapLibre Map (footer disabled to avoid duplicate address card below).
+            InteractiveLocationMap(
+              key: mapKey,
+              selectedLocation: selected,
+              showFooter: false,
+              onLocationChanged: (newLoc) {
+                setState(() {
+                  selected = newLoc;
+                  resolvedAddress = 'Mencari nama lokasi…';
+                });
+                updateAddress(newLoc);
+              },
+              height: 200,
+            ),
+            const SizedBox(height: 10),
+
+            // Dynamic Resolved Address Card
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: SupraTheme.divider),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.place, color: SupraTheme.brand, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(
-                          Icons.place,
-                          color: SupraTheme.brand,
-                          size: 18,
+                        Text(
+                          resolvedAddress,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                resolvedAddress,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                'Lat: ${selected.latitude.toStringAsFixed(4)}, Lon: ${selected.longitude.toStringAsFixed(4)}',
-                                style: const TextStyle(
-                                  fontSize: 10,
-                                  color: SupraTheme.textSecondary,
-                                ),
-                              ),
-                            ],
+                        Text(
+                          'Lat: ${selected.latitude.toStringAsFixed(4)}, Lon: ${selected.longitude.toStringAsFixed(4)}',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: SupraTheme.textSecondary,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
-
-                  // Confirm button.
-                  ElevatedButton.icon(
-                    icon: const Icon(Icons.check_circle_outline),
-                    label: const Text('Konfirmasi lokasi'),
-                    onPressed: () => Navigator.of(context).pop((point: selected, name: resolvedAddress == 'Mencari nama lokasi…' ? 'Titik (${selected.latitude.toStringAsFixed(5)}, ${selected.longitude.toStringAsFixed(5)})' : resolvedAddress)),
-                  ),
                 ],
               ),
             ),
-          );
-        },
-      );
-    },
-  );
+            const SizedBox(height: 12),
+
+            // Confirm button.
+            ElevatedButton.icon(
+              icon: const Icon(Icons.check_circle_outline),
+              label: const Text('Konfirmasi lokasi'),
+              onPressed: () => Navigator.of(context).pop((
+                point: selected,
+                name: resolvedAddress == 'Mencari nama lokasi…'
+                    ? 'Titik (${selected.latitude.toStringAsFixed(5)}, ${selected.longitude.toStringAsFixed(5)})'
+                    : resolvedAddress,
+              )),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Draws the Greater Jakarta map: landmass, Java Sea coast, Ciliwung river,
