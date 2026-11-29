@@ -3,6 +3,7 @@
     "unit": [
       "alerts::tests::handles_midnight_and_weekdays",
       "alerts::tests::hazards_detects_air_rain_traffic_and_ignores_low_confidence",
+      "alerts::tests::hazards_tier_severity_deduplicate_and_format_wib_cleanly",
       "alerts::tests::incident_validation_and_relevance_rules",
       "alerts::tests::news_thresholds_are_ordered_and_unknown_values_are_rejected",
       "alerts::tests::stale_or_forecast_signals_are_not_current_hazards",
@@ -12,6 +13,7 @@
       "error::tests::internal_errors_do_not_expose_details",
       "error::tests::pool_timeout_is_service_unavailable",
       "error::tests::row_not_found_is_404",
+      "handlers::agent::tests::guardrail_uses_word_boundaries_and_matches_language",
       "handlers::agent::tests::rejects_credentials_and_invalid_history",
       "handlers::agent::tests::supplies_explicit_local_times_without_changing_provider_timestamps",
       "handlers::agent::tests::validates_selected_route_and_never_fills_missing_signals",

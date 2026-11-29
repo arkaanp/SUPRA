@@ -7,6 +7,7 @@ use axum::{
     Json,
     extract::{Extension, State},
 };
+use chrono::Utc;
 use uuid::Uuid;
 
 pub async fn get_preferences(
@@ -22,8 +23,18 @@ pub async fn get_preferences(
         "#,
     )
     .bind(user_id)
-    .fetch_one(&state.pool)
-    .await?;
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or(NotificationPreference {
+        id: Uuid::nil(),
+        user_id,
+        alert_unhealthy_aqi: true,
+        alert_heavy_rain: true,
+        alert_severe_traffic: true,
+        alert_relevant_news: true,
+        news_min_severity: "low".into(),
+        updated_at: Utc::now(),
+    });
 
     Ok(Json(pref))
 }

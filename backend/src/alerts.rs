@@ -75,7 +75,83 @@ struct Hazard {
     source: &'static str,
     valid_at: Option<DateTime<Utc>>,
     kind: Option<&'static str>,
+    severity: &'static str,
+    score: f64,
+    location_role: &'static str,
 }
+
+fn wib_time(dt: DateTime<Utc>) -> String {
+    (dt + chrono::Duration::hours(7))
+        .format("%d %b, %H:%M WIB")
+        .to_string()
+}
+
+fn human_mode(mode: &str) -> &'static str {
+    match mode {
+        "car" => "Car",
+        "motorcycle" => "Motorcycle",
+        "walk" => "Walking",
+        "public_transit" => "Public Transit",
+        _ => "Commute",
+    }
+}
+
+fn human_source(source: &str, kind: Option<&str>) -> String {
+    match source {
+        "openaq" => "OpenAQ station".into(),
+        "open_meteo_cams" => "CAMS air model".into(),
+        "open_meteo" => "Open-Meteo weather".into(),
+        "tomtom" => "TomTom live traffic".into(),
+        _ => {
+            let label = source.replace('_', " ");
+            match kind {
+                Some(k) if !k.is_empty() => format!("{label} ({})", k.replace('_', " ")),
+                _ => label,
+            }
+        }
+    }
+}
+
+fn format_news_body(corridor_label: &str, incident: &Incident) -> String {
+    let source = if incident.source_name.trim().is_empty() {
+        "Publisher"
+    } else {
+        incident.source_name.trim()
+    };
+    let location = incident.location_label.trim();
+    let header = if location.is_empty() {
+        corridor_label.to_string()
+    } else {
+        format!("{corridor_label} · Near {location}")
+    };
+    format!(
+        "{header}\n{source} report · Published {} · Valid until {}",
+        wib_time(incident.published_at),
+        wib_time(incident.expires_at)
+    )
+}
+
+fn news_context(incident: &Incident, target: Option<(Uuid, &'static str)>) -> Value {
+    let mut ctx = json!({
+        "rule": "verified_news",
+        "verified": incident.verified,
+        "source_name": incident.source_name,
+        "severity_basis": incident.severity_basis,
+        "location_label": incident.location_label,
+        "location_radius_km": incident.location_radius_km,
+        "published_at": incident.published_at,
+        "expires_at": incident.expires_at,
+        "latitude": incident.latitude,
+        "longitude": incident.longitude,
+        "source_url": incident.source_url,
+    });
+    if let (Some((target_id, coverage)), Some(obj)) = (target, ctx.as_object_mut()) {
+        obj.insert("target".into(), json!(target_id));
+        obj.insert("coverage".into(), json!(coverage));
+    }
+    ctx
+}
+
 fn fresh(s: &Signal, now: DateTime<Utc>) -> bool {
     s.status == "available"
         && s.kind != Some("provider_forecast")
@@ -95,6 +171,8 @@ fn number(s: &Signal, key: &str) -> Option<f64> {
 fn hazards(
     c: &ConditionsResponse,
     now: DateTime<Utc>,
+    mode: &str,
+    location_role: &'static str,
     air: bool,
     rain: bool,
     traffic: bool,
@@ -102,19 +180,60 @@ fn hazards(
     let mut out = Vec::new();
     if air
         && fresh(&c.air_quality, now)
-        && number(&c.air_quality, "pm25_ug_m3").is_some_and(|n| n >= 35.5)
+        && let Some(pm25) = number(&c.air_quality, "pm25_ug_m3").filter(|n| *n >= 35.5)
     {
-        out.push(Hazard{key:"air",title:"Elevated PM2.5 near your trip",message:format!(
-            "Nearby station PM2.5: {:.1} µg/m³. This is an instantaneous station sample, not AQI or route-wide exposure. Consider reducing outdoor exposure.",number(&c.air_quality,"pm25_ug_m3").unwrap()),
-            source:c.air_quality.source,valid_at:c.air_quality.valid_at,kind:c.air_quality.kind});
+        let (severity, title) = if pm25 >= 150.5 {
+            ("critical", "Very unhealthy PM2.5 near your trip")
+        } else if pm25 >= 55.5 {
+            ("high", "Unhealthy PM2.5 near your trip")
+        } else {
+            ("medium", "Elevated PM2.5 near your trip")
+        };
+        let reading = if c.air_quality.kind == Some("model_estimate") {
+            format!(
+                "CAMS model PM2.5: {pm25:.1} µg/m³ (model estimate, not a station AQI). Consider wearing a KN95/N95 mask outdoors."
+            )
+        } else {
+            format!(
+                "Nearby station PM2.5: {pm25:.1} µg/m³ (point sample, not route-wide AQI). Consider wearing a KN95/N95 mask outdoors."
+            )
+        };
+        out.push(Hazard {
+            key: "air",
+            title,
+            message: reading,
+            source: c.air_quality.source,
+            valid_at: c.air_quality.valid_at,
+            kind: c.air_quality.kind,
+            severity,
+            score: pm25,
+            location_role,
+        });
     }
     if rain
         && fresh(&c.weather, now)
-        && number(&c.weather, "precipitation_mm").is_some_and(|n| n >= 1.0)
+        && let Some(precip) = number(&c.weather, "precipitation_mm").filter(|n| *n >= 1.0)
     {
-        out.push(Hazard{key:"rain",title:"Rain near your trip",message:format!(
-            "Precipitation {:.1} mm in the provider interval. Carry rain protection; wet surfaces may affect outdoor legs. Source is a model estimate, not a verified flood report.",number(&c.weather,"precipitation_mm").unwrap()),
-            source:c.weather.source,valid_at:c.weather.valid_at,kind:c.weather.kind});
+        let (severity, title) = if precip >= 15.0 {
+            ("critical", "Heavy rain near your trip")
+        } else if precip >= 5.0 {
+            ("high", "Moderate rain near your trip")
+        } else {
+            ("medium", "Rain near your trip")
+        };
+        out.push(Hazard {
+            key: "rain",
+            title,
+            message: format!(
+                "Estimated rain: {precip:.1} mm/h. Carry rain gear and expect wet roads or delays."
+            ),
+            source: c.weather.source,
+            valid_at: c.weather.valid_at,
+            kind: c.weather.kind,
+            severity,
+            score: precip,
+            location_role,
+        });
     }
     let closed = c
         .traffic
@@ -122,16 +241,63 @@ fn hazards(
         .as_ref()
         .is_some_and(|d| d["road_closed"] == true);
     if traffic
+        && mode != "walk"
         && fresh(&c.traffic, now)
         && number(&c.traffic, "confidence").is_some_and(|v| v >= 0.5)
-        && (closed
-            || matches!((number(&c.traffic,"speed_kmh"),number(&c.traffic,"free_flow_speed_kmh")),(Some(speed),Some(free)) if free>=10.0 && speed<free*0.5))
     {
-        out.push(Hazard{key:"traffic",title:"Road disruption near your trip",message:if closed {"Provider reports a nearby road fragment closed.".into()} else {
-            "Nearby road speed is below half its free-flow speed. This is not a route-wide delay prediction.".into()},
-            source:c.traffic.source,valid_at:c.traffic.valid_at,kind:c.traffic.kind});
+        if closed {
+            out.push(Hazard {
+                key: "traffic",
+                title: "Road closure near your trip",
+                message: "A nearby road segment is reported closed. Expect detours or delays."
+                    .into(),
+                source: c.traffic.source,
+                valid_at: c.traffic.valid_at,
+                kind: c.traffic.kind,
+                severity: "critical",
+                score: 1000.0,
+                location_role,
+            });
+        } else if let (Some(speed), Some(free)) = (
+            number(&c.traffic, "speed_kmh"),
+            number(&c.traffic, "free_flow_speed_kmh"),
+        ) && free >= 10.0
+            && speed < free * 0.5
+        {
+            let ratio = speed / free;
+            let severity = if ratio < 0.25 { "high" } else { "medium" };
+            out.push(Hazard {
+                key: "traffic",
+                title: "Slow traffic near your trip",
+                message: format!(
+                    "Nearby road speed is {speed:.0} km/h vs {free:.0} km/h free-flow (nearest-road sample)."
+                ),
+                source: c.traffic.source,
+                valid_at: c.traffic.valid_at,
+                kind: c.traffic.kind,
+                severity,
+                score: 1.0 - ratio,
+                location_role,
+            });
+        }
     }
     out
+}
+
+fn deduplicate_hazards(hazards: Vec<Hazard>) -> Vec<Hazard> {
+    let mut best: Vec<Hazard> = Vec::new();
+    for h in hazards {
+        if let Some(existing) = best.iter_mut().find(|e| e.key == h.key) {
+            let new_rank = severity_rank(h.severity).unwrap_or(0);
+            let old_rank = severity_rank(existing.severity).unwrap_or(0);
+            if new_rank > old_rank || (new_rank == old_rank && h.score > existing.score) {
+                *existing = h;
+            }
+        } else {
+            best.push(h);
+        }
+    }
+    best
 }
 
 #[derive(Deserialize, Clone)]
@@ -230,8 +396,8 @@ async fn incidents() -> Vec<Incident> {
             serde_json::from_slice::<Vec<Incident>>(&bytes)
                 .ok()?
                 .into_iter()
-                .take(100)
                 .filter(|i| valid_incident(i, now))
+                .take(100)
                 .collect(),
         )
     };
@@ -299,6 +465,14 @@ pub async fn evaluate(
         ..Default::default()
     };
     for t in targets {
+        let departure = if t.is_routine {
+            due_departure(now, &t.weekdays, t.departure_minute, t.lead_minutes)
+        } else {
+            Some(t.planned_departure)
+        };
+        let Some(departure) = departure else {
+            continue;
+        };
         let table = if t.is_routine {
             "routine_trips"
         } else {
@@ -309,14 +483,6 @@ pub async fn evaluate(
         if claim.rows_affected() == 0 {
             continue;
         }
-        let departure = if t.is_routine {
-            due_departure(now, &t.weekdays, t.departure_minute, t.lead_minutes)
-        } else {
-            Some(t.planned_departure)
-        };
-        let Some(departure) = departure else {
-            continue;
-        };
         let key = format!(
             "{}:{}",
             t.id,
@@ -327,6 +493,7 @@ pub async fn evaluate(
             }
         );
         result.evaluated += 1;
+        let before_target = result.created;
         let mut candidates = Vec::new();
         if t.air || t.rain || t.traffic {
             let q_origin = ConditionsQuery {
@@ -341,25 +508,52 @@ pub async fn evaluate(
             };
             let (c_origin, c_dest) =
                 tokio::join!(conditions.lookup(&q_origin), conditions.lookup(&q_dest),);
-            candidates.extend(hazards(&c_origin, now, t.air, t.rain, t.traffic));
-            candidates.extend(hazards(&c_dest, now, t.air, t.rain, t.traffic));
+            candidates.extend(hazards(
+                &c_origin, now, &t.mode, "origin", t.air, t.rain, t.traffic,
+            ));
+            candidates.extend(hazards(
+                &c_dest,
+                now,
+                &t.mode,
+                "destination",
+                t.air,
+                t.rain,
+                t.traffic,
+            ));
         }
-        for h in candidates {
+        for h in deduplicate_hazards(candidates) {
             let event = format!("{key}:{}", h.key);
-            let context = json!({"rule":h.key,"source":h.source,"kind":h.kind,"valid_at":h.valid_at,"mode":t.mode,"target":t.id});
+            let context = json!({
+                "rule": h.key,
+                "source": h.source,
+                "kind": h.kind,
+                "valid_at": h.valid_at,
+                "mode": t.mode,
+                "location_role": h.location_role,
+                "target": t.id
+            });
             let body = format!(
-                "{} · {}\n{}\nSource: {} ({}) · checked {}",
+                "{} ({})\n{}\n{} · {}",
                 t.label,
-                t.mode,
+                human_mode(&t.mode),
                 h.message,
-                h.source,
-                h.kind.unwrap_or("unknown"),
-                now.to_rfc3339()
+                human_source(h.source, h.kind),
+                wib_time(h.valid_at.unwrap_or(now))
             );
-            result.created+=sqlx::query("INSERT INTO notifications(user_id,title,message_body,severity,event_key,context) VALUES($1,$2,$3,'medium',$4,$5) ON CONFLICT(user_id,event_key) WHERE event_key IS NOT NULL DO NOTHING")
-                .bind(t.user_id).bind(h.title).bind(body).bind(event).bind(context).execute(&s.pool).await?.rows_affected();
+            result.created+=sqlx::query("INSERT INTO notifications(user_id,title,message_body,severity,event_key,context) VALUES($1,$2,$3,$6,$4,$5) ON CONFLICT(user_id,event_key) WHERE event_key IS NOT NULL DO NOTHING")
+                .bind(t.user_id).bind(h.title).bind(body).bind(event).bind(context).bind(h.severity).execute(&s.pool).await?.rows_affected();
         }
         if t.news && t.news_enabled {
+            let coverage = if t.route_waypoints.as_array().is_some_and(|a| a.len() > 1) {
+                "route_corridor"
+            } else {
+                "endpoints_only"
+            };
+            let corridor_label = if t.is_routine {
+                format!("Near your routine ({})", t.label)
+            } else {
+                format!("Near your trip ({})", t.label)
+            };
             for i in news.iter().filter(|i| {
                 i.starts_at <= departure + chrono::Duration::hours(2)
                     && i.expires_at > departure
@@ -367,17 +561,22 @@ pub async fn evaluate(
                     && meets_severity(&i.severity, &t.news_min_severity)
             }) {
                 result.created+=sqlx::query("INSERT INTO notifications(user_id,title,message_body,severity,event_key,source_url,context) VALUES($1,$2,$3,$7,$4,$5,$6) ON CONFLICT(user_id,event_key) WHERE event_key IS NOT NULL DO NOTHING")
-                    .bind(t.user_id).bind(&i.title).bind(format!("{} · Publisher report near {} (area match; check article for current status). Published {}. Expires {}.",t.label,i.location_label,i.published_at,i.expires_at))
-                    .bind(format!("news:{}",i.id)).bind(&i.source_url).bind(json!({"source_name":i.source_name,"severity_basis":i.severity_basis,"published_at":i.published_at,"expires_at":i.expires_at,"target":t.id,"coverage":if t.route_waypoints.as_array().is_some_and(|a| a.len()>1) {"route_corridor"} else {"endpoints_only"}}))
-                    .bind(&i.severity).execute(&s.pool).await?.rows_affected();
+                    .bind(t.user_id)
+                    .bind(&i.title)
+                    .bind(format_news_body(&corridor_label, i))
+                    .bind(format!("news:{}", i.id))
+                    .bind(&i.source_url)
+                    .bind(news_context(i, Some((t.id, coverage))))
+                    .bind(&i.severity)
+                    .execute(&s.pool).await?.rows_affected();
             }
         }
         sqlx::query("INSERT INTO alert_decisions(user_id,target_key,outcome) VALUES($1,$2,$3)")
             .bind(t.user_id)
             .bind(key)
             .bind(format!(
-                "evaluated; {} notifications created so far; fresh signals only",
-                result.created
+                "evaluated; {} notifications created for target; fresh signals only",
+                result.created - before_target
             ))
             .execute(&s.pool)
             .await?;
@@ -431,29 +630,51 @@ pub(crate) async fn store_news_for_user(
     user_id: Uuid,
     verified_news: &[Incident],
 ) -> AppResult<u64> {
-    let (allowed,minimum):(bool,String)=sqlx::query_as("SELECT COALESCE(p.alert_relevant_news,true),COALESCE(p.news_min_severity,'low') FROM users u LEFT JOIN notification_preferences p ON p.user_id=u.id WHERE u.id=$1")
-        .bind(user_id).fetch_one(&s.pool).await?;
+    let Some((allowed, minimum)): Option<(bool, String)> = sqlx::query_as(
+        "SELECT COALESCE(p.alert_relevant_news,true),COALESCE(p.news_min_severity,'low') FROM users u LEFT JOIN notification_preferences p ON p.user_id=u.id WHERE u.id=$1",
+    )
+    .bind(user_id)
+    .fetch_optional(&s.pool)
+    .await?
+    else {
+        return Ok(0);
+    };
     if !allowed {
         return Ok(0);
     }
     let mut created = 0_u64;
 
-    // Fetch user's recent trips to match corridor relevance, or fall back to Greater Jakarta corridors.
-    let user_trips: Vec<(String, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Value)> =
+    // Fetch user's recent trips and enabled routines to match corridor relevance.
+    let user_trips: Vec<(String, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Value, bool)> =
         sqlx::query_as(
-            "SELECT name, start_latitude, start_longitude, destination_latitude, destination_longitude, COALESCE(route_waypoints, '[]'::jsonb) \
+            "SELECT name, start_latitude, start_longitude, destination_latitude, destination_longitude, COALESCE(route_waypoints, '[]'::jsonb), false AS is_routine \
              FROM trips WHERE user_id = $1 AND start_latitude IS NOT NULL AND destination_latitude IS NOT NULL ORDER BY created_at DESC LIMIT 5",
         )
         .bind(user_id)
         .fetch_all(&s.pool)
         .await?;
 
+    let mut corridors = user_trips;
+    let user_routines: Vec<(String, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Value, bool)> =
+        sqlx::query_as(
+            "SELECT r.label, o.latitude, o.longitude, d.latitude, d.longitude, '[]'::jsonb, true AS is_routine \
+             FROM routine_trips r \
+             JOIN saved_places o ON o.id = r.origin_id AND o.user_id = r.user_id \
+             JOIN saved_places d ON d.id = r.destination_id AND d.user_id = r.user_id \
+             WHERE r.user_id = $1 AND r.enabled AND r.news_enabled ORDER BY r.updated_at DESC LIMIT 10",
+        )
+        .bind(user_id)
+        .fetch_all(&s.pool)
+        .await?;
+    corridors.extend(user_routines);
+
+    let now = Utc::now();
     for incident in verified_news
         .iter()
-        .filter(|i| valid_incident(i, Utc::now()) && meets_severity(&i.severity, &minimum))
+        .filter(|i| valid_incident(i, now) && meets_severity(&i.severity, &minimum))
     {
         let mut matched_label: Option<String> = None;
-        for (name, s_lat, s_lon, d_lat, d_lon, waypoints) in &user_trips {
+        for (name, s_lat, s_lon, d_lat, d_lon, waypoints, is_routine) in &corridors {
             if let (Some(slat), Some(slon), Some(dlat), Some(dlon)) = (s_lat, s_lon, d_lat, d_lon) {
                 let target = Target {
                     id: Uuid::nil(),
@@ -474,44 +695,33 @@ pub(crate) async fn store_news_for_user(
                     traffic: true,
                     news: true,
                     route_waypoints: waypoints.clone(),
-                    planned_departure: Utc::now(),
-                    is_routine: false,
+                    planned_departure: now,
+                    is_routine: *is_routine,
                 };
                 if relevant(incident, &target) {
-                    matched_label = Some(format!("Relevant to your saved trip ({name})"));
+                    matched_label = Some(if *is_routine {
+                        format!("Near your routine ({name})")
+                    } else {
+                        format!("Near your trip ({name})")
+                    });
                     break;
                 }
             }
         }
-        if !user_trips.is_empty() && matched_label.is_none() {
+        if !corridors.is_empty() && matched_label.is_none() {
             continue;
         }
         let corridor_label = matched_label.unwrap_or_else(|| "Jabodetabek commuter news".into());
         let event_key = format!("news:{}", incident.id);
-        let body = format!(
-            "{corridor_label} · Publisher report near {} (area-level relevance). Check the article for current status.\nPublished: {} · Expires: {}\nSource: {}",
-            incident.location_label,
-            incident.published_at.format("%Y-%m-%d %H:%M UTC"),
-            incident.expires_at.format("%Y-%m-%d %H:%M UTC"),
-            incident.source_url
-        );
-        let ctx = json!({
-            "rule": "verified_news",
-            "verified": incident.verified,
-            "source_name": incident.source_name,
-            "severity_basis": incident.severity_basis,
-            "location_label": incident.location_label,
-            "location_radius_km": incident.location_radius_km,
-            "published_at": incident.published_at,
-            "expires_at": incident.expires_at,
-            "latitude": incident.latitude,
-            "longitude": incident.longitude,
-            "source_url": incident.source_url
-        });
+        let body = format_news_body(&corridor_label, incident);
+        let ctx = news_context(incident, None);
         created += sqlx::query(
             "INSERT INTO notifications(user_id, title, message_body, severity, event_key, source_url, context) \
              VALUES($1, $2, $3, $7, $4, $5, $6) \
-             ON CONFLICT(user_id, event_key) WHERE event_key IS NOT NULL DO UPDATE SET severity=EXCLUDED.severity, context=EXCLUDED.context, message_body=EXCLUDED.message_body WHERE notifications.severity IS DISTINCT FROM EXCLUDED.severity",
+             ON CONFLICT(user_id, event_key) WHERE event_key IS NOT NULL DO UPDATE \
+             SET severity=EXCLUDED.severity, context=EXCLUDED.context, message_body=EXCLUDED.message_body \
+             WHERE notifications.deleted_at IS NULL \
+               AND (notifications.severity IS DISTINCT FROM EXCLUDED.severity OR notifications.context->>'latitude' IS NULL)",
         )
         .bind(user_id)
         .bind(&incident.title)
@@ -542,13 +752,17 @@ pub fn start(s: AppState, c: Arc<ConditionsService>) {
             }
             let users:Vec<Uuid>=sqlx::query_scalar("SELECT u.id FROM users u LEFT JOIN notification_preferences p ON p.user_id=u.id WHERE COALESCE(p.alert_relevant_news,true) AND u.id>$1 ORDER BY u.id LIMIT 20")
                 .bind(cursor).fetch_all(&s.pool).await.unwrap_or_default();
-            cursor = users.last().copied().unwrap_or(Uuid::nil());
-            for user_id in users {
-                if evaluate_verified_news_for_user(&s, &c, user_id)
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!("Scheduled publisher news check failed")
+            cursor = if users.len() < 20 {
+                Uuid::nil()
+            } else {
+                users.last().copied().unwrap_or(Uuid::nil())
+            };
+            if !users.is_empty() {
+                let shared_news = incidents().await;
+                for user_id in users {
+                    if store_news_for_user(&s, user_id, &shared_news).await.is_err() {
+                        tracing::warn!("Scheduled publisher news check failed")
+                    }
                 }
             }
             let _ = sqlx::query(
@@ -759,11 +973,18 @@ mod tests {
                 })),
             },
         };
-        let detected = hazards(&resp, now, true, true, true);
+        let detected = hazards(&resp, now, "car", "origin", true, true, true);
         assert_eq!(detected.len(), 3);
         assert_eq!(detected[0].key, "air");
+        assert_eq!(detected[0].severity, "medium");
         assert_eq!(detected[1].key, "rain");
+        assert_eq!(detected[1].severity, "medium");
         assert_eq!(detected[2].key, "traffic");
+        assert_eq!(detected[2].severity, "medium");
+
+        let walk_detected = hazards(&resp, now, "walk", "origin", true, true, true);
+        assert_eq!(walk_detected.len(), 2);
+        assert!(walk_detected.iter().all(|h| h.key != "traffic"));
 
         let low_conf = ConditionsResponse {
             latitude: -6.2,
@@ -784,7 +1005,108 @@ mod tests {
                 })),
             },
         };
-        let detected_low = hazards(&low_conf, now, true, true, true);
+        let detected_low = hazards(&low_conf, now, "car", "origin", true, true, true);
         assert_eq!(detected_low.len(), 2);
+    }
+
+    #[test]
+    fn hazards_tier_severity_deduplicate_and_format_wib_cleanly() {
+        let now = DateTime::parse_from_rfc3339("2026-11-23T06:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let origin = ConditionsResponse {
+            latitude: -6.2,
+            longitude: 106.8,
+            retrieved_at: now,
+            air_quality: Signal {
+                status: "available",
+                source: "open_meteo_cams",
+                kind: Some("model_estimate"),
+                valid_at: Some(now),
+                message: String::new(),
+                data: Some(json!({"pm25_ug_m3": 42.0})),
+            },
+            weather: Signal {
+                status: "available",
+                source: "open_meteo",
+                kind: Some("model_estimate"),
+                valid_at: Some(now),
+                message: String::new(),
+                data: Some(json!({"precipitation_mm": 18.0})),
+            },
+            traffic: Signal {
+                status: "unavailable",
+                source: "tomtom",
+                kind: None,
+                valid_at: None,
+                message: String::new(),
+                data: None,
+            },
+        };
+        let dest = ConditionsResponse {
+            latitude: -6.3,
+            longitude: 106.85,
+            retrieved_at: now,
+            air_quality: Signal {
+                status: "available",
+                source: "openaq",
+                kind: Some("station_observation"),
+                valid_at: Some(now),
+                message: String::new(),
+                data: Some(json!({"pm25_ug_m3": 160.0})),
+            },
+            weather: Signal {
+                status: "available",
+                source: "open_meteo",
+                kind: Some("model_estimate"),
+                valid_at: Some(now),
+                message: String::new(),
+                data: Some(json!({"precipitation_mm": 2.0})),
+            },
+            traffic: Signal {
+                status: "available",
+                source: "tomtom",
+                kind: Some("provider_live_estimate"),
+                valid_at: None,
+                message: String::new(),
+                data: Some(json!({"road_closed": true, "confidence": 0.9})),
+            },
+        };
+
+        let mut all = hazards(&origin, now, "motorcycle", "origin", true, true, true);
+        assert!(all[0].message.contains("CAMS model PM2.5"));
+        all.extend(hazards(&dest, now, "motorcycle", "destination", true, true, true));
+
+        let deduped = deduplicate_hazards(all);
+        assert_eq!(deduped.len(), 3);
+        let air = deduped.iter().find(|h| h.key == "air").unwrap();
+        assert_eq!(air.severity, "critical");
+        assert_eq!(air.location_role, "destination");
+        let rain = deduped.iter().find(|h| h.key == "rain").unwrap();
+        assert_eq!(rain.severity, "critical");
+        assert_eq!(rain.location_role, "origin");
+        let traffic = deduped.iter().find(|h| h.key == "traffic").unwrap();
+        assert_eq!(traffic.severity, "critical");
+
+        let news = Incident {
+            id: "n-1".into(),
+            title: "Flooding on Jl. Kemang".into(),
+            source_url: "https://www.antaranews.com/berita/1".into(),
+            latitude: -6.26,
+            longitude: 106.81,
+            published_at: now,
+            starts_at: now,
+            expires_at: now + chrono::Duration::hours(6),
+            verified: true,
+            source_name: "ANTARA".into(),
+            location_label: String::new(),
+            location_radius_km: 5.0,
+            severity: "high".into(),
+            severity_basis: String::new(),
+        };
+        let body = format_news_body("Near your routine (Work)", &news);
+        assert!(body.contains("23 Nov, 13:00 WIB"));
+        assert!(!body.contains("https://"));
+        assert!(!body.contains("Near  "));
     }
 }
