@@ -11,6 +11,7 @@ import 'package:supra_mobile_ui/models/notification_preference.dart';
 import 'package:supra_mobile_ui/services/supra_api_service.dart';
 
 import 'commutes_screen.dart';
+import 'password_recovery_screen.dart';
 
 /// Settings: profile + notification preferences (ERD entity
 /// NOTIFICATION_PREFERENCE) that drive Agent 2 alert rules.
@@ -176,6 +177,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Profil berhasil diperbarui')),
       );
+    }
+  }
+
+  Future<void> _createRecoveryCode() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Buat kode pemulihan?'),
+        content: const Text('Kode baru menggantikan kode sebelumnya.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Buat kode'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    try {
+      final code = await SupraService.instance.issueRecoveryCode();
+      if (mounted) await showRecoveryCode(context, code);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(displayError(error))));
+      }
     }
   }
 
@@ -614,6 +645,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     color: colorScheme.onSurfaceVariant,
                   ),
                   onTap: _showChangePasswordDialog,
+                ),
+                ListTile(
+                  leading: const Icon(Icons.key_outlined),
+                  title: const Text('Buat kode pemulihan'),
+                  onTap: _createRecoveryCode,
                 ),
                 ListTile(
                   leading: Icon(

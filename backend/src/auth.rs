@@ -222,7 +222,7 @@ pub async fn register_with_username(
     State(state): State<crate::db::AppState>,
     axum::Extension(auth): axum::Extension<AuthVerifier>,
     Json(input): Json<UsernameCredentials>,
-) -> crate::error::AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> crate::error::AppResult<Response> {
     use crate::error::AppError;
 
     let username = input.username.trim().to_ascii_lowercase();
@@ -251,10 +251,21 @@ pub async fn register_with_username(
         .await
         .map_err(|_| AppError::Unavailable)?;
     match response.status().as_u16() {
-        200 | 201 => Ok((
-            StatusCode::CREATED,
-            Json(serde_json::json!({"username": username})),
-        )),
+        200 | 201 => {
+            let account: serde_json::Value =
+                response.json().await.map_err(|_| AppError::Unavailable)?;
+            let id = account["id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or(AppError::Unavailable)?;
+            let code = issue_recovery_code(&state, id).await?;
+            Ok((
+                StatusCode::CREATED,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(serde_json::json!({"username": username, "recovery_code":code})),
+            )
+                .into_response())
+        }
         429 => Err(AppError::TooManyAttempts),
         status => {
             // GoTrue wraps a duplicate handle from the signup trigger in a generic
@@ -275,6 +286,78 @@ pub async fn register_with_username(
             tracing::warn!(status, "Supabase Auth could not register a username");
             Err(AppError::Unavailable)
         }
+    }
+}
+
+async fn issue_recovery_code(
+    state: &crate::db::AppState,
+    id: Uuid,
+) -> crate::error::AppResult<String> {
+    let code = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO supra_private.recovery_codes(user_id,digest) VALUES($1,sha256(convert_to($2,'UTF8'))) ON CONFLICT(user_id) DO UPDATE SET digest=excluded.digest")
+        .bind(id).bind(&code).execute(&state.pool).await?;
+    Ok(code)
+}
+
+pub async fn rotate_recovery_code(
+    State(state): State<crate::db::AppState>,
+    axum::Extension(user): axum::Extension<AuthUser>,
+) -> crate::error::AppResult<Response> {
+    let code = issue_recovery_code(&state, user.id).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({"recovery_code":code})),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryRequest {
+    username: String,
+    recovery_code: String,
+    password: String,
+}
+
+pub async fn recover_password(
+    State(state): State<crate::db::AppState>,
+    axum::Extension(auth): axum::Extension<AuthVerifier>,
+    Json(input): Json<RecoveryRequest>,
+) -> crate::error::AppResult<Json<serde_json::Value>> {
+    use crate::error::AppError;
+    if input.password.chars().count() < 8 || input.password.len() > 72 {
+        return Err(AppError::bad_request(
+            "Use a password of at least 8 characters and at most 72 bytes.",
+        ));
+    }
+    let code =
+        Uuid::parse_str(input.recovery_code.trim()).map_err(|_| AppError::InvalidCredentials)?;
+    let key = auth
+        .service_role_key
+        .as_deref()
+        .ok_or(AppError::Unavailable)?;
+    let mut tx = state.pool.begin().await?;
+    let id: Uuid = sqlx::query_scalar("DELETE FROM supra_private.recovery_codes c USING public.users u WHERE c.user_id=u.id AND u.username=$1 AND c.digest=sha256(convert_to($2,'UTF8')) RETURNING c.user_id")
+        .bind(input.username.trim().to_ascii_lowercase()).bind(code.to_string()).fetch_optional(&mut *tx).await?.ok_or(AppError::InvalidCredentials)?;
+    let response = auth
+        .client
+        .put(format!("{}/{}", auth.admin_users_url, id))
+        .header("apikey", key)
+        .bearer_auth(key)
+        .json(&serde_json::json!({"password":input.password}))
+        .send()
+        .await
+        .map_err(|_| AppError::Unavailable)?;
+    match response.status().as_u16() {
+        200 => {
+            tx.commit().await?;
+            Ok(Json(serde_json::json!({"reset":true})))
+        }
+        422 => Err(AppError::bad_request(
+            "Choose a stronger, different password.",
+        )),
+        429 => Err(AppError::TooManyAttempts),
+        _ => Err(AppError::Unavailable),
     }
 }
 

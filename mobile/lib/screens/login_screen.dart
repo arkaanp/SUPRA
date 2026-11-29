@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'password_recovery_screen.dart';
+
 import 'package:supra_mobile_ui/services/supra_api_service.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -122,7 +124,29 @@ class _LoginScreenState extends State<LoginScreen> {
                       )
                     : const Text('Login'),
               ),
-              const SizedBox(height: 16),
+              TextButton(
+                onPressed: _loading
+                    ? null
+                    : () async {
+                        final reset = await Navigator.of(context).push<bool>(
+                          MaterialPageRoute(
+                            builder: (_) => PasswordRecoveryScreen(
+                              username: _username.text,
+                            ),
+                          ),
+                        );
+                        if (!context.mounted || reset != true) return;
+                        _password.clear();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Password diperbarui. Login dan buat kode pemulihan baru di Profil.',
+                            ),
+                          ),
+                        );
+                      },
+                child: const Text('Lupa password?'),
+              ),
               TextButton(
                 onPressed: () => Navigator.of(context).pushNamed('/register'),
                 child: const Text('Sign up'),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/user.dart';
+import 'password_recovery_screen.dart';
 
 import 'package:supra_mobile_ui/services/supra_api_service.dart';
 
@@ -37,10 +38,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
     setState(() => _loading = true);
     try {
-      await SupraService.instance.register(
+      final code = await SupraService.instance.register(
         _username.text.trim(),
         _password.text,
       );
+      if (!mounted) return;
+      if (code != null) await showRecoveryCode(context, code);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -105,7 +108,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               ),
               const SizedBox(height: 12),
               const Text(
-                'Anda dapat mengubah username di Profil. Simpan password dengan aman. Password yang terlupa belum dapat direset melalui aplikasi.',
+                'Anda dapat mengubah username di Profil. Simpan kode pemulihan yang muncul setelah sign up.',
               ),
               const SizedBox(height: 24),
               ElevatedButton(

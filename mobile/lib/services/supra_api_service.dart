@@ -245,17 +245,23 @@ class SupraService extends ChangeNotifier {
   Future<dynamic> _sendCredentials(
     String endpoint,
     String username,
-    String password,
-  ) async {
+    String password, {
+    String? recoveryCode,
+  }) async {
     if (kReleaseMode && Uri.parse(_apiBaseUrl).scheme != 'https') {
       throw StateError('Akses akun memerlukan alamat API HTTPS.');
     }
     final client = _httpClientFactory?.call() ?? http.Client();
     try {
-      return await BackendApi(
-        client: client,
-        baseUrl: _apiBaseUrl,
-      ).request('POST', endpoint, {'username': username, 'password': password});
+      return await BackendApi(client: client, baseUrl: _apiBaseUrl).request(
+        'POST',
+        endpoint,
+        {
+          'username': username,
+          'password': password,
+          'recovery_code': ?recoveryCode,
+        },
+      );
     } finally {
       client.close();
     }
@@ -279,19 +285,40 @@ class SupraService extends ChangeNotifier {
     return _currentUser!;
   }
 
-  Future<void> register(String username, String password) async {
+  Future<String?> register(String username, String password) async {
     if (!User.isValidUsername(username)) throw StateError(User.usernameHint);
     _validatePassword(password);
     try {
-      await _sendCredentials(
+      final result = await _sendCredentials(
         '/api/auth/register',
         username.trim().toLowerCase(),
         password,
       );
+      return result['recovery_code'] as String?;
     } on ApiException catch (error) {
       if (error.status == 409) throw StateError('Username sudah digunakan.');
       rethrow;
     }
+  }
+
+  Future<String> issueRecoveryCode() => _withApi((api, id) async {
+    final result = await api.request('POST', '/api/account/recovery-code');
+    _requireSameUser(id);
+    return result['recovery_code'] as String;
+  });
+
+  Future<void> recoverPassword(
+    String username,
+    String code,
+    String password,
+  ) async {
+    _validatePassword(password);
+    await _sendCredentials(
+      '/api/auth/recover',
+      username.trim(),
+      password,
+      recoveryCode: code.trim(),
+    );
   }
 
   void _validatePassword(String password) {

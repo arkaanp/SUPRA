@@ -555,7 +555,12 @@ async fn check_username_login(state: &AppState, id: Uuid, username: &str) {
                 Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))),
             }
         }
-    }));
+    })).route("/admin/users/{id}", axum::routing::put(
+        |Json(body): Json<Value>| async move {
+            assert_eq!(body["password"], "replacement-password");
+            StatusCode::OK
+        }
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
@@ -564,11 +569,26 @@ async fn check_username_login(state: &AppState, id: Uuid, username: &str) {
     fixture.admin_endpoint(format!("{origin}/admin/users"));
     let app = create_router(state.clone(), fixture.verifier.clone());
     let new_handle = format!("new_{}", &id.simple().to_string()[..12]);
+    let mut recovery_code = None;
     for status in [StatusCode::CREATED, StatusCode::CONFLICT] {
         let (actual, body) = request(&app, "", "POST", "/api/auth/register",
             Some(json!({"username":new_handle.to_uppercase(),"password":"tester-password"}))).await;
         assert_eq!(actual, status, "{body}");
         assert!(body.get("email").is_none());
+        if status == StatusCode::CREATED {
+            recovery_code = body["recovery_code"].as_str().map(str::to_owned);
+        }
+    }
+    let recovery_code = recovery_code.expect("registration recovery code");
+    for (code, status) in [
+        (Uuid::new_v4().to_string(), StatusCode::UNAUTHORIZED),
+        (recovery_code.clone(), StatusCode::OK),
+        (recovery_code, StatusCode::UNAUTHORIZED),
+    ] {
+        let (actual, body) = request(&app, "", "POST", "/api/auth/recover", Some(json!({
+            "username":new_handle,"password":"replacement-password","recovery_code":code
+        }))).await;
+        assert_eq!(actual, status, "{body}");
     }
     let count = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM public.users WHERE username = $1 AND email LIKE '%@accounts.supra.invalid'",
