@@ -225,6 +225,15 @@ void main() {
         expect(find.text('Monas'), findsOneWidget);
         expect(find.text('Bundaran HI'), findsOneWidget);
 
+        final field = find.byType(TextField);
+        await tester.enterText(field, 'Peka');
+        tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(field).controller!.text, 'Peka');
+        expect(tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
         // Select Monas chip
         await tester.tap(find.text('Monas'));
         await tester.pump();
