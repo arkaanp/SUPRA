@@ -168,8 +168,9 @@ class TripScreenState extends State<TripScreen> {
     try {
       var permission = await Geolocator.checkPermission();
       if (!current()) return;
-      if (permission == LocationPermission.denied)
+      if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
+      }
       if (!current()) return;
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever ||
