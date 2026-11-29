@@ -78,7 +78,7 @@ void main() {
       'requestPermission',
       'getCurrentPosition',
     ]);
-    expect(find.text('Lokasi saat ini'), findsOneWidget);
+    expect(find.text('Titik (-6.18000, 106.83000)'), findsOneWidget);
   });
   testWidgets(
     'Original Home cards, location picker and forecast strip are retained',
