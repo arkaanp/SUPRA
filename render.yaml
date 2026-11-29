@@ -13,6 +13,8 @@ services:
         sync: false
       - key: SUPABASE_URL
         sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
       - key: PUBLIC_BASE_URL
         sync: false
       - key: OPENAQ_API_KEY

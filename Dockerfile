@@ -26,7 +26,8 @@ RUN pip install --no-cache-dir -r ml/requirements.txt
 COPY ml/ ./ml/
 # Allow build to succeed even if public Open-Meteo/CAMS APIs throttle during build;
 # ml/serve.py will still run ANTARA RSS news and report forecast unavailable cleanly.
-RUN python ml/train.py --days 60 --epochs 100 || echo "Warning: initial ML training skipped/failed during build"
+RUN (python ml/train.py --days 60 --epochs 100 || echo "Warning: initial ML training skipped/failed during build") \
+    && rm -rf ml/data
 
 # Copy static TransJakarta GTFS feed and compiled Axum binary.
 COPY file_gtfs/ ./file_gtfs/
@@ -34,12 +35,13 @@ COPY --from=builder /app/backend/target/release/supra_backend /usr/local/bin/sup
 
 RUN mkdir -p /app/uploads/avatars
 
-ENV TRANSJAKARTA_GTFS_DIR=/app/file_gtfs \
+ENV PYTHONUNBUFFERED=1 \
+    TRANSJAKARTA_GTFS_DIR=/app/file_gtfs \
     INTELLIGENCE_URL=http://127.0.0.1:8001 \
     AVATAR_STORAGE_DIR=/app/uploads/avatars \
     PORT=3000
 
 EXPOSE 3000
 
-# Start loopback Python ML/RSS service, apply idempotent SQLx migrations, then launch Axum.
-CMD ["sh", "-c", "python ml/serve.py & supra_backend migrate && exec supra_backend"]
+# Start loopback Python ML/RSS service, attempt idempotent SQLx migrations without blocking lazy startup, then launch Axum.
+CMD ["sh", "-c", "python ml/serve.py & supra_backend migrate || echo 'Warning: startup migration deferred'; exec supra_backend"]

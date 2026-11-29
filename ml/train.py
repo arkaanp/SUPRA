@@ -18,7 +18,8 @@ def split_examples(sites,cut1,cut2):
         times=[parse_time(r['time']) for r in rows]
         for i in range(LOOKBACK-1,len(rows)-1):
             window=rows[i-LOOKBACK+1:i+1]
-            if times[i]-times[i-LOOKBACK+1] != dt.timedelta(hours=LOOKBACK-1): continue
+            window_times=times[i-LOOKBACK+1:i+1]
+            if any(b-a != dt.timedelta(hours=1) for a,b in zip(window_times, window_times[1:])): continue
             for horizon in range(1,HORIZON+1):
                 j=i+horizon
                 if j>=len(rows) or times[j]-times[i] != dt.timedelta(hours=horizon): continue
@@ -78,9 +79,10 @@ def main():
         net.eval()
         with torch.inference_mode():
             out=net(tensors[1][0]);vloss=float(torch.nn.functional.smooth_l1_loss(out[:,:4],tensors[1][1])+0.3*torch.nn.functional.binary_cross_entropy_with_logits(out[:,4],tensors[1][2]))
-        if vloss<best_loss:best_loss=vloss;best=copy.deepcopy(net.state_dict());best_epoch=epoch+1
+        if np.isfinite(vloss) and vloss<best_loss:best_loss=vloss;best=copy.deepcopy(net.state_dict());best_epoch=epoch+1
         if (epoch+1)%10==0: print(f'Epoch {epoch+1}: validation loss {vloss:.4f}',flush=True)
         if epoch+1-best_epoch>=15: break
+    if best is None: raise RuntimeError('Training produced no finite validation checkpoint')
     net.load_state_dict(best);net.eval()
     reports={}
     for label,index in [('validation',1),('test',2)]:
@@ -105,6 +107,6 @@ def main():
     artifacts=ROOT/'artifacts';artifacts.mkdir(exist_ok=True)
     checkpoint={'state_dict':best,'xmean':torch.tensor(xmean),'xstd':torch.tensor(xstd),'ymean':torch.tensor(ymean),'ystd':torch.tensor(ystd),'card':card}
     temporary=artifacts/'forecast.pt.new';torch.save(checkpoint,temporary);temporary.replace(artifacts/'forecast.pt')
-    (artifacts/'model_card.json').write_text(json.dumps(card,indent=2)+'\n')
+    card_tmp=artifacts/'model_card.json.new';card_tmp.write_text(json.dumps(card,indent=2)+'\n',encoding='utf-8');card_tmp.replace(artifacts/'model_card.json')
     print(json.dumps(card,indent=2))
 if __name__=='__main__':main()

@@ -38,6 +38,15 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(classify_severity('Tidak ada kecelakaan di Depok',''),'low')
     def test_entities_rejected(self):
         with self.assertRaises(ValueError):parse_rss(b'<!DOCTYPE rss><rss/>',NOW)
+    def test_accident_topics_local_negation_and_headline_location_precedence(self):
+        # Accident/injury severity keywords must pass TOPICS filter in parse_rss.
+        items=parse_rss(rss(title='Pemotor luka-luka dalam kecelakaan di Jakarta'),NOW)
+        self.assertEqual(len(items),1);self.assertEqual(items[0]['severity'],'medium')
+        # Negation in one clause must not downgrade a real high disruption in another clause.
+        self.assertEqual(classify_severity('Banjir parah di Bekasi, Sudirman bebas banjir',''),'high')
+        # Headline location takes precedence over incidental summary mention.
+        items=parse_rss(rss(title='Banjir melanda Bekasi pagi ini',description='Warga menuju Sudirman terganggu.'),NOW)
+        self.assertEqual(len(items),1);self.assertEqual(items[0]['location_label'],'Bekasi')
 
 class ForecastTests(unittest.TestCase):
     def rows(self,count=24):
@@ -48,6 +57,7 @@ class ForecastTests(unittest.TestCase):
         rows=merge_history({past:[29,0],future:[30,1]},{past:[20,70],future:[30,80]},NOW)
         self.assertEqual(len(rows),1)
         self.assertEqual(merge_history({past:[29,None]},{past:[20,70]},NOW),[])
+        self.assertEqual(merge_history({past:[True,0]},{past:[20,70]},NOW),[])
     def test_chronological_splits_never_cross_target_boundaries(self):
         start=NOW-dt.timedelta(days=5)
         rows=[{'time':(start+dt.timedelta(hours=i)).isoformat(),'values':[i,0.2,20,70]} for i in range(120)]
