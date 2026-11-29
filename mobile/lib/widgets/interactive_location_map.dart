@@ -180,6 +180,7 @@ class InteractiveLocationMapState extends State<InteractiveLocationMap> {
             widget.routeDestinationName != oldWidget.routeDestinationName ||
             widget.environmentalZones != oldWidget.environmentalZones)) {
       _environmentalZones = []; // Do not show the previous route's samples.
+      _inspectedZone = null;
       _refreshEnvironmentalZones();
     }
     if (widget.selectedLocation != oldWidget.selectedLocation) {
@@ -677,6 +678,7 @@ class InteractiveLocationMapState extends State<InteractiveLocationMap> {
                     onTap: widget.isInteractive
                         ? (point) {
                             setState(() => _currentLocation = point);
+                            _resolveAddress(point);
                             widget.onLocationChanged?.call(point);
                           }
                         : null,
@@ -1447,11 +1449,15 @@ class InteractiveLocationMapState extends State<InteractiveLocationMap> {
                   children: [
                     Row(
                       children: [
-                        Text(
-                          zone.name,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 13,
+                        Flexible(
+                          child: Text(
+                            zone.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -1753,13 +1759,7 @@ Future<LatLng?> showLocationPickerSheet({
   required BuildContext context,
   LatLng? initialLocation,
   String title = 'Select location on map',
-}) async {
-  LatLng selected =
-      initialLocation ?? const LatLng(latitude: -6.2088, longitude: 106.8456);
-
-  final geocoder = GeocodingService();
-  String resolvedAddress = 'Resolving location…';
-
+}) {
   return showModalBottomSheet<LatLng>(
     context: context,
     isScrollControlled: true,
@@ -1767,317 +1767,337 @@ Future<LatLng?> showLocationPickerSheet({
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: (context) {
-      final mapKey = GlobalKey<InteractiveLocationMapState>();
-      final searchCtrl = TextEditingController();
-      List<GeocodedPlace> searchResults = [];
+    builder: (_) => _LocationPickerSheetContent(
+      initialLocation: initialLocation,
+      title: title,
+    ),
+  );
+}
 
-      return StatefulBuilder(
-        builder: (context, setSheetState) {
-          void updateAddress(LatLng loc) {
-            geocoder.reverseGeocode(loc).then((addr) {
-              if (context.mounted && selected == loc) {
-                setSheetState(() => resolvedAddress = addr);
-              }
-            });
-          }
+class _LocationPickerSheetContent extends StatefulWidget {
+  const _LocationPickerSheetContent({
+    required this.title,
+    this.initialLocation,
+  });
 
-          if (resolvedAddress == 'Resolving location…') {
-            updateAddress(selected);
-          }
+  final LatLng? initialLocation;
+  final String title;
 
-          return SafeArea(
-            child: SingleChildScrollView(
-              padding: EdgeInsets.only(
-                left: 16,
-                right: 16,
-                top: 12,
-                bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+  @override
+  State<_LocationPickerSheetContent> createState() =>
+      _LocationPickerSheetContentState();
+}
+
+class _LocationPickerSheetContentState
+    extends State<_LocationPickerSheetContent> {
+  final _geocoder = GeocodingService();
+  final _mapKey = GlobalKey<InteractiveLocationMapState>();
+  final _searchCtrl = TextEditingController();
+  late LatLng _selected;
+  String _resolvedAddress = 'Resolving location…';
+  List<GeocodedPlace> _searchResults = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _selected =
+        widget.initialLocation ??
+        const LatLng(latitude: -6.2088, longitude: 106.8456);
+    _updateAddress(_selected);
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _updateAddress(LatLng loc) {
+    _geocoder.reverseGeocode(loc).then((addr) {
+      if (mounted && _selected == loc) {
+        setState(() => _resolvedAddress = addr);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.only(
+          left: 16,
+          right: 16,
+          top: 12,
+          bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Grab handle.
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFCBD5E1),
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // Grab handle.
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFCBD5E1),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+            ),
+            const SizedBox(height: 12),
+
+            // Header.
+            Row(
+              children: [
+                const Icon(Icons.map, color: SupraTheme.brand),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    widget.title,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: SupraTheme.onSurface,
                     ),
                   ),
-                  const SizedBox(height: 12),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => Navigator.of(context).pop(),
+                  tooltip: 'Close',
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
 
-                  // Header.
-                  Row(
-                    children: [
-                      const Icon(Icons.map, color: SupraTheme.brand),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          title,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            color: SupraTheme.onSurface,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.of(context).pop(),
-                        tooltip: 'Close',
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-
-                  // Search input bar with autocomplete
-                  TextField(
-                    controller: searchCtrl,
-                    decoration: InputDecoration(
-                      hintText: 'Search place, station, or street in Jakarta…',
-                      prefixIcon: const Icon(Icons.search, size: 20),
-                      suffixIcon: searchCtrl.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear, size: 18),
-                              onPressed: () {
-                                searchCtrl.clear();
-                                setSheetState(() => searchResults = []);
-                              },
-                            )
-                          : null,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                      ),
-                    ),
-                    onChanged: (text) async {
-                      if (text.trim().length >= 2) {
-                        final res = await geocoder.searchPlaces(
-                          text,
-                          remote: false,
-                        );
-                        if (context.mounted && searchCtrl.text == text) {
-                          setSheetState(() => searchResults = res);
-                        }
-                      } else {
-                        setSheetState(() => searchResults = []);
-                      }
-                    },
-                    onSubmitted: (text) async {
-                      try {
-                        final res = await geocoder.searchPlaces(text);
-                        if (context.mounted && searchCtrl.text == text) {
-                          setSheetState(() => searchResults = res);
-                          if (res.isEmpty) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'No matching locations. Choose on the map.',
-                                ),
-                              ),
-                            );
-                          }
-                        }
-                      } catch (error) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context)
-                              .showSnackBar(SnackBar(content: Text('$error')));
-                        }
-                      }
-                    },
-                  ),
-
-                  // Autocomplete dropdown suggestions
-                  if (searchResults.isNotEmpty)
-                    Container(
-                      margin: const EdgeInsets.only(top: 6),
-                      constraints: const BoxConstraints(maxHeight: 140),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: SupraTheme.divider),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x14000000),
-                            blurRadius: 6,
-                            offset: Offset(0, 2),
-                          ),
-                        ],
-                      ),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: searchResults.length,
-                        separatorBuilder: (context, _) =>
-                            const Divider(height: 1),
-                        itemBuilder: (context, i) {
-                          final place = searchResults[i];
-                          return ListTile(
-                            dense: true,
-                            visualDensity: VisualDensity.compact,
-                            leading: const Icon(
-                              Icons.location_on,
-                              size: 18,
-                              color: SupraTheme.brand,
-                            ),
-                            title: Text(
-                              place.name,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 12,
-                              ),
-                            ),
-                            subtitle: Text(
-                              place.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: SupraTheme.textSecondary,
-                              ),
-                            ),
-                            onTap: () {
-                              setSheetState(() {
-                                selected = place.point;
-                                resolvedAddress = place.displayName;
-                                searchResults = [];
-                                searchCtrl.text = place.name;
-                              });
-                              mapKey.currentState?.animateToLocation(
-                                place.point,
-                              );
-                            },
-                          );
+            // Search input bar with autocomplete
+            TextField(
+              controller: _searchCtrl,
+              decoration: InputDecoration(
+                hintText: 'Search place, station, or street in Jakarta…',
+                prefixIcon: const Icon(Icons.search, size: 20),
+                suffixIcon: _searchCtrl.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear, size: 18),
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          setState(() => _searchResults = []);
                         },
+                      )
+                    : null,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                ),
+              ),
+              onChanged: (text) async {
+                if (text.trim().length >= 2) {
+                  final res = await _geocoder.searchPlaces(
+                    text,
+                    remote: false,
+                  );
+                  if (mounted && _searchCtrl.text == text) {
+                    setState(() => _searchResults = res);
+                  }
+                } else {
+                  setState(() => _searchResults = []);
+                }
+              },
+              onSubmitted: (text) async {
+                final messenger = ScaffoldMessenger.maybeOf(context);
+                try {
+                  final res = await _geocoder.searchPlaces(text);
+                  if (mounted && _searchCtrl.text == text) {
+                    setState(() => _searchResults = res);
+                    if (res.isEmpty) {
+                      messenger?.showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'No matching locations. Choose on the map.',
+                          ),
+                        ),
+                      );
+                    }
+                  }
+                } catch (error) {
+                  if (mounted) {
+                    messenger?.showSnackBar(SnackBar(content: Text('$error')));
+                  }
+                }
+              },
+            ),
+
+            // Autocomplete dropdown suggestions
+            if (_searchResults.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(top: 6),
+                constraints: const BoxConstraints(maxHeight: 140),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: SupraTheme.divider),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x14000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: _searchResults.length,
+                  separatorBuilder: (context, _) => const Divider(height: 1),
+                  itemBuilder: (context, i) {
+                    final place = _searchResults[i];
+                    return ListTile(
+                      dense: true,
+                      visualDensity: VisualDensity.compact,
+                      leading: const Icon(
+                        Icons.location_on,
+                        size: 18,
+                        color: SupraTheme.brand,
+                      ),
+                      title: Text(
+                        place.name,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12,
+                        ),
+                      ),
+                      subtitle: Text(
+                        place.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          color: SupraTheme.textSecondary,
+                        ),
+                      ),
+                      onTap: () {
+                        setState(() {
+                          _selected = place.point;
+                          _resolvedAddress = place.displayName;
+                          _searchResults = [];
+                          _searchCtrl.text = place.name;
+                        });
+                        _mapKey.currentState?.animateToLocation(place.point);
+                      },
+                    );
+                  },
+                ),
+              ),
+            const SizedBox(height: 8),
+
+            // Quick preset landmark chips.
+            SizedBox(
+              height: 34,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: greaterJakartaLandmarks.length,
+                separatorBuilder: (context, index) => const SizedBox(width: 6),
+                itemBuilder: (context, i) {
+                  final landmark = greaterJakartaLandmarks[i];
+                  final isSelected = _selected == landmark.point;
+                  return ChoiceChip(
+                    label: Text(
+                      landmark.name.split(' (').first,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: isSelected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: isSelected
+                            ? Colors.white
+                            : SupraTheme.onSurface,
                       ),
                     ),
-                  const SizedBox(height: 8),
-
-                  // Quick preset landmark chips.
-                  SizedBox(
-                    height: 34,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: greaterJakartaLandmarks.length,
-                      separatorBuilder: (context, index) =>
-                          const SizedBox(width: 6),
-                      itemBuilder: (context, i) {
-                        final landmark = greaterJakartaLandmarks[i];
-                        final isSelected = selected == landmark.point;
-                        return ChoiceChip(
-                          label: Text(
-                            landmark.name.split(' (').first,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: isSelected
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                              color: isSelected
-                                  ? Colors.white
-                                  : SupraTheme.onSurface,
-                            ),
-                          ),
-                          selected: isSelected,
-                          selectedColor: SupraTheme.brand,
-                          backgroundColor: const Color(0xFFF1F5F9),
-                          onSelected: (_) {
-                            setSheetState(() {
-                              selected = landmark.point;
-                              resolvedAddress = landmark.name;
-                            });
-                            mapKey.currentState?.animateToLocation(
-                              landmark.point,
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-
-                  // Interactive MapLibre Map (footer disabled to avoid duplicate address card below).
-                  InteractiveLocationMap(
-                    key: mapKey,
-                    selectedLocation: selected,
-                    showFooter: false,
-                    onLocationChanged: (newLoc) {
-                      setSheetState(() => selected = newLoc);
-                      updateAddress(newLoc);
+                    selected: isSelected,
+                    selectedColor: SupraTheme.brand,
+                    backgroundColor: const Color(0xFFF1F5F9),
+                    onSelected: (_) {
+                      setState(() {
+                        _selected = landmark.point;
+                        _resolvedAddress = landmark.name;
+                      });
+                      _mapKey.currentState?.animateToLocation(landmark.point);
                     },
-                    height: 200,
-                  ),
-                  const SizedBox(height: 10),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
 
-                  // Dynamic Resolved Address Card
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF8FAFC),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: SupraTheme.divider),
-                    ),
-                    child: Row(
+            // Interactive MapLibre Map (footer disabled to avoid duplicate address card below).
+            InteractiveLocationMap(
+              key: _mapKey,
+              selectedLocation: _selected,
+              showFooter: false,
+              onLocationChanged: (newLoc) {
+                setState(() => _selected = newLoc);
+                _updateAddress(newLoc);
+              },
+              height: 200,
+            ),
+            const SizedBox(height: 10),
+
+            // Dynamic Resolved Address Card
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: SupraTheme.divider),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.place, color: SupraTheme.brand, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(
-                          Icons.place,
-                          color: SupraTheme.brand,
-                          size: 18,
+                        Text(
+                          _resolvedAddress,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                resolvedAddress,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                'Lat: ${selected.latitude.toStringAsFixed(4)}, Lon: ${selected.longitude.toStringAsFixed(4)}',
-                                style: const TextStyle(
-                                  fontSize: 10,
-                                  color: SupraTheme.textSecondary,
-                                ),
-                              ),
-                            ],
+                        Text(
+                          'Lat: ${_selected.latitude.toStringAsFixed(4)}, Lon: ${_selected.longitude.toStringAsFixed(4)}',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: SupraTheme.textSecondary,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
-
-                  // Confirm button.
-                  ElevatedButton.icon(
-                    icon: const Icon(Icons.check_circle_outline),
-                    label: const Text('Confirm location'),
-                    onPressed: () => Navigator.of(context).pop(selected),
-                  ),
                 ],
               ),
             ),
-          );
-        },
-      );
-    },
-  );
+            const SizedBox(height: 12),
+
+            // Confirm button.
+            ElevatedButton.icon(
+              icon: const Icon(Icons.check_circle_outline),
+              label: const Text('Confirm location'),
+              onPressed: () => Navigator.of(context).pop(_selected),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Draws the Greater Jakarta map: landmass, Java Sea coast, Ciliwung river,

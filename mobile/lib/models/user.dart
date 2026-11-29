@@ -31,10 +31,12 @@ class User {
   };
 
   String get initials {
-    final parts = fullName.trim().split(RegExp(r'\s+'));
+    final trimmed = fullName.trim();
+    if (trimmed.isEmpty) return '?';
+    final parts = trimmed.split(RegExp(r'\s+'));
     if (parts.length >= 2) {
       return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
     }
-    return fullName.isNotEmpty ? fullName[0].toUpperCase() : '?';
+    return trimmed[0].toUpperCase();
   }
 }

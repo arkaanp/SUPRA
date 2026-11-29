@@ -20,13 +20,25 @@ class SupraShell extends StatefulWidget {
 class _SupraShellState extends State<SupraShell> {
   int _index = 0;
   bool _loading = true;
+  bool _initialLoadDone = false;
   String? _error;
   final GlobalKey<TripScreenState> _tripKey = GlobalKey<TripScreenState>();
 
   @override
   void initState() {
     super.initState();
+    SupraService.instance.addListener(_onServiceUpdated);
     _load();
+  }
+
+  @override
+  void dispose() {
+    SupraService.instance.removeListener(_onServiceUpdated);
+    super.dispose();
+  }
+
+  void _onServiceUpdated() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _load() async {
@@ -39,7 +51,12 @@ class _SupraShellState extends State<SupraShell> {
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _initialLoadDone = true;
+        });
+      }
     }
   }
 
@@ -62,25 +79,30 @@ class _SupraShellState extends State<SupraShell> {
       onNavigateToAlerts: () => setState(() => _index = 3),
     ),
     TripScreen(key: _tripKey),
-    ChatScreen(),
-    NotificationsScreen(),
-    SettingsScreen(),
+    const ChatScreen(),
+    const NotificationsScreen(),
+    const SettingsScreen(),
   ];
 
   @override
   Widget build(BuildContext context) {
+    final unreadCount = SupraService.instance.notifications
+        .where((n) => !n.isRead)
+        .length;
+
     return Scaffold(
       body: SafeArea(
-        child: _loading
+        child: !_initialLoadDone && _loading
             ? const Center(child: CircularProgressIndicator())
             : Column(
                 children: [
+                  if (_loading) const LinearProgressIndicator(minHeight: 2),
                   if (_error != null)
                     MaterialBanner(
                       content: Text('Account refresh unavailable. $_error'),
                       actions: [
                         TextButton(
-                          onPressed: _load,
+                          onPressed: _loading ? null : _load,
                           child: const Text('Retry'),
                         ),
                         TextButton(
@@ -104,28 +126,36 @@ class _SupraShellState extends State<SupraShell> {
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _index,
         onTap: (i) => setState(() => _index = i),
-        items: const [
-          BottomNavigationBarItem(
+        items: [
+          const BottomNavigationBarItem(
             icon: Icon(Icons.home_outlined),
             activeIcon: Icon(Icons.home),
             label: 'Home',
           ),
-          BottomNavigationBarItem(
+          const BottomNavigationBarItem(
             icon: Icon(Icons.route_outlined),
             activeIcon: Icon(Icons.route),
             label: 'Trip',
           ),
-          BottomNavigationBarItem(
+          const BottomNavigationBarItem(
             icon: Icon(Icons.chat_bubble_outline),
             activeIcon: Icon(Icons.chat_bubble),
             label: 'Assistant',
           ),
           BottomNavigationBarItem(
-            icon: Icon(Icons.notifications_outlined),
-            activeIcon: Icon(Icons.notifications),
+            icon: Badge.count(
+              count: unreadCount,
+              isLabelVisible: unreadCount > 0,
+              child: const Icon(Icons.notifications_outlined),
+            ),
+            activeIcon: Badge.count(
+              count: unreadCount,
+              isLabelVisible: unreadCount > 0,
+              child: const Icon(Icons.notifications),
+            ),
             label: 'Alerts',
           ),
-          BottomNavigationBarItem(
+          const BottomNavigationBarItem(
             icon: Icon(Icons.person_outline),
             activeIcon: Icon(Icons.person),
             label: 'Profile',

@@ -11,21 +11,28 @@ class Trip {
     destination: json['destination'] as String,
     plannedDeparture: DateTime.parse(json['planned_departure'] as String)
         .toLocal(),
-    startPoint: json['start_latitude'] == null
+    startPoint:
+        json['start_latitude'] == null || json['start_longitude'] == null
         ? null
         : LatLng(
             latitude: (json['start_latitude'] as num).toDouble(),
             longitude: (json['start_longitude'] as num).toDouble(),
           ),
-    destPoint: json['destination_latitude'] == null
+    destPoint:
+        json['destination_latitude'] == null ||
+            json['destination_longitude'] == null
         ? null
         : LatLng(
             latitude: (json['destination_latitude'] as num).toDouble(),
             longitude: (json['destination_longitude'] as num).toDouble(),
           ),
-    confirmedAt: DateTime.tryParse(json['confirmed_at'] as String? ?? ''),
+    confirmedAt: DateTime.tryParse(
+      json['confirmed_at'] as String? ?? '',
+    )?.toLocal(),
     transportMode: json['transport_mode'] as String? ?? 'car',
-    activeUntil: DateTime.tryParse(json['active_until'] as String? ?? ''),
+    activeUntil: DateTime.tryParse(
+      json['active_until'] as String? ?? '',
+    )?.toLocal(),
   );
   final String id;
   final String userId;

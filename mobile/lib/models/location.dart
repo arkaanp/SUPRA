@@ -40,12 +40,12 @@ class LatLng {
       identical(this, other) ||
       other is LatLng &&
           runtimeType == other.runtimeType &&
-          (latitude - other.latitude).abs() < 1e-6 &&
-          (longitude - other.longitude).abs() < 1e-6;
+          (latitude * 1000000).round() == (other.latitude * 1000000).round() &&
+          (longitude * 1000000).round() == (other.longitude * 1000000).round();
 
   @override
   int get hashCode =>
-      Object.hash((latitude * 100000).round(), (longitude * 100000).round());
+      Object.hash((latitude * 1000000).round(), (longitude * 1000000).round());
 
   @override
   String toString() =>

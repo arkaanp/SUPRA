@@ -20,10 +20,12 @@ class ForecastRepository {
         : SupraService.instance.currentUser?.id ?? 'signed-out';
     final key = '$scope:${point.latitude},${point.longitude}';
     final cached = _cache[key];
+    final currentNow = now();
     if (!refresh &&
         cached != null &&
-        now().difference(cached.$1) < const Duration(minutes: 10) &&
-        cached.$2.isCurrentAt(now())) {
+        currentNow.difference(cached.$1) >= Duration.zero &&
+        currentNow.difference(cached.$1) < const Duration(minutes: 10) &&
+        cached.$2.isCurrentAt(currentNow)) {
       return cached.$2;
     }
     if (_pending.containsKey(key)) return _pending[key]!;

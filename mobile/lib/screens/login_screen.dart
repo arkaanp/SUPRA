@@ -41,8 +41,11 @@ class _LoginScreenState extends State<LoginScreen> {
       Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (e) {
       if (!mounted) return;
+      final message = e
+          .toString()
+          .replaceFirst(RegExp(r'^(Exception|StateError|AuthException):\s*'), '');
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
+        SnackBar(content: Text(message), backgroundColor: Colors.red),
       );
       _passwordFocus.requestFocus();
     } finally {
@@ -68,7 +71,7 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Save trips and manage your account. Forecasts are coming soon.',
+                'Live air quality, rain forecasts, and smarter Jabodetabek routes.',
                 style: TextStyle(fontSize: 14, color: Color(0xFF64748B)),
                 textAlign: TextAlign.center,
               ),

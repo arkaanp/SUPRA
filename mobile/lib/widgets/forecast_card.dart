@@ -43,26 +43,26 @@ class ForecastCard extends StatelessWidget {
             const SizedBox(height: 6),
             Row(
               children: [
-                _miniBar(
-                  'Rain',
-                  prediction.predictedRainfallProbability,
-                  SupraTheme.rain,
+                Expanded(
+                  child: _miniBar(
+                    'Rain',
+                    prediction.predictedRainfallProbability,
+                    SupraTheme.rain,
+                  ),
                 ),
                 const SizedBox(width: 12),
-                _miniBar('Traffic', traffic, trafficColor),
+                Expanded(child: _miniBar('Traffic', traffic, trafficColor)),
               ],
             ),
             const SizedBox(height: 4),
-            Row(
-              children: [
-                Text(
-                  'Rain ${prediction.rainLabel} · ${prediction.trafficLabel}',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: Color(0xFF64748B),
-                  ),
-                ),
-              ],
+            Text(
+              'Rain ${prediction.rainLabel} · ${prediction.trafficLabel}',
+              style: const TextStyle(
+                fontSize: 11,
+                color: Color(0xFF64748B),
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
           ],
         ),

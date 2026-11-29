@@ -25,6 +25,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late NotificationPreference _prefs;
   bool _saving = false;
   bool _uploadingAvatar = false;
+  bool _signingOut = false;
+
+  static String _cleanError(Object error) {
+    final text = error.toString();
+    return text.replaceFirst(RegExp(r'^(Exception|StateError|FormatException):\s*'), '');
+  }
 
   @override
   void initState() {
@@ -46,14 +52,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _logout() async {
+    if (_signingOut) return;
+    setState(() => _signingOut = true);
     try {
       await SupraService.instance.logout();
       if (!mounted) return;
       Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Could not sign out: $error')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not sign out: ${_cleanError(error)}')),
+      );
+    } finally {
+      if (mounted) setState(() => _signingOut = false);
     }
   }
 
@@ -67,7 +78,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         maxHeight: 512,
         imageQuality: 85,
       );
-      if (pickedFile == null) return;
+      if (pickedFile == null || !mounted) return;
 
       setState(() => _uploadingAvatar = true);
       final bytes = await pickedFile.readAsBytes();
@@ -80,7 +91,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to upload profile picture: $error')),
+        SnackBar(
+          content: Text(
+            'Failed to upload profile picture: ${_cleanError(error)}',
+          ),
+        ),
       );
     } finally {
       if (mounted) setState(() => _uploadingAvatar = false);
@@ -149,12 +164,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               Navigator.of(dialogContext).pop(updated.fullName);
                             }
                           } catch (error) {
-                            setDialogState(() => submitting = false);
                             if (dialogContext.mounted) {
+                              setDialogState(() => submitting = false);
                               ScaffoldMessenger.of(dialogContext).showSnackBar(
                                 SnackBar(
                                   content: Text(
-                                    'Failed to update profile: $error',
+                                    'Failed to update profile: ${_cleanError(error)}',
                                   ),
                                 ),
                               );
@@ -250,7 +265,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       enabled: !submitting,
                       decoration: InputDecoration(
                         labelText: 'New Password',
-                        hintText: 'Minimum 6 characters',
+                        hintText: 'Minimum 8 characters',
                         suffixIcon: IconButton(
                           icon: Icon(
                             obscureNew
@@ -265,8 +280,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         if (value == null || value.isEmpty) {
                           return 'Please enter a new password';
                         }
-                        if (value.length < 6) {
-                          return 'Password must be at least 6 characters';
+                        if (value.length < 8) {
+                          return 'Password must be at least 8 characters';
                         }
                         return null;
                       },
@@ -306,12 +321,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   password: currentPasswordController.text,
                                 );
                           } catch (_) {
-                            setDialogState(() {
-                              submitting = false;
-                              currentPasswordError =
-                                  'Current password incorrect';
-                            });
                             if (dialogContext.mounted) {
+                              setDialogState(() {
+                                submitting = false;
+                                currentPasswordError =
+                                    'Current password incorrect';
+                              });
                               ScaffoldMessenger.of(dialogContext).showSnackBar(
                                 const SnackBar(
                                   content: Text('Current password incorrect'),
@@ -331,12 +346,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               Navigator.of(dialogContext).pop(true);
                             }
                           } catch (error) {
-                            setDialogState(() => submitting = false);
                             if (dialogContext.mounted) {
+                              setDialogState(() => submitting = false);
                               ScaffoldMessenger.of(dialogContext).showSnackBar(
                                 SnackBar(
                                   content: Text(
-                                    'Failed to change password: $error',
+                                    'Failed to change password: ${_cleanError(error)}',
                                   ),
                                 ),
                               );
@@ -411,12 +426,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               Navigator.of(dialogContext).pop(true);
                             }
                           } catch (error) {
-                            setDialogState(() => deleting = false);
                             if (dialogContext.mounted) {
+                              setDialogState(() => deleting = false);
                               ScaffoldMessenger.of(dialogContext).showSnackBar(
                                 SnackBar(
                                   content: Text(
-                                    'Failed to delete account: $error',
+                                    'Failed to delete account: ${_cleanError(error)}',
                                   ),
                                 ),
                               );
@@ -510,6 +525,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                                 backgroundImage: hasAvatar
                                     ? NetworkImage(user.avatarUrl!)
+                                    : null,
+                                onBackgroundImageError: hasAvatar
+                                    ? (_, _) {}
                                     : null,
                                 child: _uploadingAvatar
                                     ? SizedBox(
@@ -664,9 +682,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   onTap: _showChangePasswordDialog,
                 ),
+                Divider(
+                  height: 1,
+                  color: colorScheme.outlineVariant.withValues(alpha: 0.5),
+                ),
                 ListTile(
+                  contentPadding: EdgeInsets.zero,
                   leading: Icon(Icons.lock_reset, color: colorScheme.primary),
-                  title: const Text('Forgot password?'),
+                  title: Text(
+                    'Forgot password?',
+                    style: textTheme.bodyLarge?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onSurface,
+                    ),
+                  ),
+                  trailing: Icon(
+                    Icons.chevron_right,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => PasswordRecoveryScreen(
@@ -675,12 +708,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ),
+                Divider(
+                  height: 1,
+                  color: colorScheme.outlineVariant.withValues(alpha: 0.5),
+                ),
                 ListTile(
+                  contentPadding: EdgeInsets.zero,
                   leading: Icon(
                     Icons.bookmarks_outlined,
                     color: colorScheme.primary,
                   ),
-                  title: const Text('Saved places & routines'),
+                  title: Text(
+                    'Saved places & routines',
+                    style: textTheme.bodyLarge?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onSurface,
+                    ),
+                  ),
+                  trailing: Icon(
+                    Icons.chevron_right,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => const CommutesScreen(),
@@ -821,10 +869,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ? null
                       : (v) => _update(alertSevereTraffic: v),
                 ),
+                Divider(
+                  height: 1,
+                  indent: 16,
+                  endIndent: 16,
+                  color: colorScheme.outlineVariant.withValues(alpha: 0.5),
+                ),
                 SwitchListTile(
-                  title: const Text('Relevant publisher news'),
-                  subtitle: const Text(
-                    'Publisher reports matched to your trip or area.',
+                  title: Text(
+                    'Relevant publisher news',
+                    style: textTheme.bodyLarge?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onSurface,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Publisher reports matched to your trip or area',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
                   ),
                   value: _prefs.alertRelevantNews,
                   onChanged: _saving
@@ -857,14 +920,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           margin: const EdgeInsets.symmetric(horizontal: 4),
           width: double.infinity,
           child: ElevatedButton(
-            onPressed: _logout,
+            onPressed: _signingOut ? null : _logout,
             style: ElevatedButton.styleFrom(
               backgroundColor: colorScheme.errorContainer,
               foregroundColor: colorScheme.error,
               elevation: 0,
             ),
             child: Text(
-              'Sign out',
+              _signingOut ? 'Signing out…' : 'Sign out',
               style: textTheme.titleMedium?.copyWith(
                 color: colorScheme.error,
                 fontWeight: FontWeight.w600,

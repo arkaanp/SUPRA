@@ -50,6 +50,9 @@ class RoutingService {
     required LatLng destination,
     required TransportMode mode,
   }) async {
+    if (!start.isInGreaterJakarta || !destination.isInGreaterJakarta) {
+      throw StateError('Route endpoints must be in Greater Jakarta.');
+    }
     if (mode == TransportMode.car) {
       return calculateRoutes(start: start, destination: destination);
     }
@@ -228,6 +231,12 @@ class RoutingService {
   static double? _computeTrafficDensity(dynamic snapshot) {
     final traffic = snapshot.traffic;
     if (traffic == null || !traffic.hasData) return null;
+    if (!traffic.isCurrentAt(
+      DateTime.now(),
+      maxAge: const Duration(minutes: 2),
+    )) {
+      return null;
+    }
     final speed = traffic.number('speed_kmh');
     if (speed == null) return null;
     final freeFlow = traffic.number('free_flow_speed_kmh') ?? 48.0;

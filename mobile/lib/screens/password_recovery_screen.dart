@@ -22,6 +22,8 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
   final _password = TextEditingController();
   final _confirmation = TextEditingController();
   bool _sent = false, _verified = false, _busy = false;
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
   String? _error;
   @override
   void initState() {
@@ -40,10 +42,22 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
 
   Future<void> _submit() async {
     if (_busy) return;
+    if (_verified) {
+      if (_password.text.length < 8) {
+        setState(() => _error = 'Password must be at least 8 characters.');
+        return;
+      }
+      if (_password.text != _confirmation.text) {
+        setState(() => _error = 'Passwords do not match.');
+        return;
+      }
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final navigator = Navigator.maybeOf(context);
     try {
       final service = SupraService.instance;
       if (!_sent && !_verified) {
@@ -53,15 +67,16 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
         await service.verifyRecoveryCode(_email.text, _code.text);
         if (mounted) setState(() => _verified = true);
       } else {
-        if (_password.text != _confirmation.text) {
-          throw StateError('Passwords do not match.');
-        }
         await service.completePasswordRecovery(_password.text);
-        if (!mounted) return;
-        Navigator.of(context).popUntil((route) => route.isFirst);
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Password updated.')));
+        if (mounted && navigator != null && navigator.mounted) {
+          navigator.popUntil((route) => route.isFirst);
+        }
+        messenger?.showSnackBar(
+          const SnackBar(content: Text('Password updated.')),
+        );
       }
+    } on StateError catch (e) {
+      if (mounted) setState(() => _error = e.message);
     } catch (_) {
       if (mounted) {
         setState(
@@ -71,6 +86,26 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
               ? 'Code is invalid or expired. Request a fresh code and try again.'
               : 'Could not send recovery email. Check the address and try again later.',
         );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _cancelAndSignOut() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await SupraService.instance.logout();
+      if (mounted) {
+        Navigator.of(context).popUntil((r) => r.isFirst);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not sign out. Please try again.');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -99,36 +134,62 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
               const Text(
                 'If this account exists, a recovery email has been sent. Open its recovery link or enter the recovery code below.',
               ),
+              const SizedBox(height: 12),
               TextField(
                 controller: _code,
                 enabled: !_busy,
                 decoration: const InputDecoration(labelText: 'Recovery code'),
               ),
               TextButton(
-                onPressed: _busy ? null : () => setState(() => _sent = false),
+                onPressed: _busy
+                    ? null
+                    : () => setState(() {
+                        _sent = false;
+                        _code.clear();
+                        _error = null;
+                      }),
                 child: const Text('Send another email'),
               ),
             ],
             if (_verified) ...[
               TextField(
                 controller: _password,
-                obscureText: true,
+                obscureText: _obscurePassword,
                 enabled: !_busy,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'New password (at least 8 characters)',
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility_off
+                          : Icons.visibility,
+                    ),
+                    onPressed: () =>
+                        setState(() => _obscurePassword = !_obscurePassword),
+                  ),
                 ),
               ),
+              const SizedBox(height: 12),
               TextField(
                 controller: _confirmation,
-                obscureText: true,
+                obscureText: _obscureConfirm,
                 enabled: !_busy,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Confirm new password',
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureConfirm ? Icons.visibility_off : Icons.visibility,
+                    ),
+                    onPressed: () =>
+                        setState(() => _obscureConfirm = !_obscureConfirm),
+                  ),
                 ),
               ),
             ],
-            if (_error != null)
+            if (_error != null) ...[
+              const SizedBox(height: 12),
               Text(_error!, style: const TextStyle(color: Colors.red)),
+            ],
             const SizedBox(height: 16),
             ElevatedButton(
               onPressed: _busy ? null : _submit,
@@ -144,14 +205,7 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
             ),
             if (_verified)
               TextButton(
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        await SupraService.instance.logout();
-                        if (context.mounted) {
-                          Navigator.of(context).popUntil((r) => r.isFirst);
-                        }
-                      },
+                onPressed: _busy ? null : _cancelAndSignOut,
                 child: const Text('Cancel and sign out'),
               ),
           ],

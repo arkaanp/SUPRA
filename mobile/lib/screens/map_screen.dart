@@ -85,6 +85,7 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   Future<void> _loadRoutes() async {
+    if (mounted) setState(() => _loadingRoutes = true);
     try {
       final options = await _routingService.calculateRoutes(
         start: widget.start,
@@ -234,8 +235,12 @@ class _MapScreenState extends State<MapScreen> {
     final distance =
         _selectedOption?.distanceKm ??
         widget.start.distanceTo(widget.destination);
-    final sName = widget.startName ?? 'Kemang';
-    final dName = widget.destinationName ?? 'Sudirman CBD';
+    final sName =
+        widget.startName ?? findNearestLandmark(widget.start)?.name ?? 'Origin';
+    final dName =
+        widget.destinationName ??
+        findNearestLandmark(widget.destination)?.name ??
+        'Destination';
     final nearest = _inspectedLocation != null
         ? findNearestLandmark(_inspectedLocation!)
         : null;
@@ -363,11 +368,15 @@ class _MapScreenState extends State<MapScreen> {
                                 ),
                                 Row(
                                   children: [
-                                    Text(
-                                      'Lat: ${_inspectedLocation!.latitude.toStringAsFixed(4)}, Lon: ${_inspectedLocation!.longitude.toStringAsFixed(4)}',
-                                      style: const TextStyle(
-                                        fontSize: 10,
-                                        color: SupraTheme.textSecondary,
+                                    Flexible(
+                                      child: Text(
+                                        'Lat: ${_inspectedLocation!.latitude.toStringAsFixed(4)}, Lon: ${_inspectedLocation!.longitude.toStringAsFixed(4)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          color: SupraTheme.textSecondary,
+                                        ),
                                       ),
                                     ),
                                     if (_inspectedPm25 != null) ...[
@@ -456,73 +465,96 @@ class _MapScreenState extends State<MapScreen> {
           ),
 
           // 2. Google-Maps-Style Multi-Modal Route & Health Advisory Drawer
-          Material(
-            elevation: 8,
-            color: Colors.white,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // Origin -> Destination readout
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.directions,
-                          size: 18,
-                          color: Color(0xFF64748B),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            '$sName → $dName',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 13,
-                            ),
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.45,
+            ),
+            child: Material(
+              elevation: 8,
+              color: Colors.white,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(20),
+              ),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Origin -> Destination readout
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.directions,
+                            size: 18,
+                            color: Color(0xFF64748B),
                           ),
-                        ),
-                        Text(
-                          '${distance.toStringAsFixed(1)} km',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: SupraTheme.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-
-                    // Route Planner with Mode Options & Health Advisories
-                    if (_routeOptions.isNotEmpty && _selectedOption != null)
-                      RoutePlannerView(
-                        options: _routeOptions,
-                        selectedOption: _selectedOption!,
-                        onOptionSelected: _onSelectOption,
-                        onConfirmRoute: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                'Selected ${_selectedOption!.mode.displayName} route (${_selectedOption!.formattedDuration}).',
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '$sName → $dName',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
                               ),
                             ),
-                          );
-                        },
-                      )
-                    else if (_loadingRoutes)
-                      const Center(
-                        child: Padding(
-                          padding: EdgeInsets.all(24.0),
-                          child: CircularProgressIndicator(),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${distance.toStringAsFixed(1)} km',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: SupraTheme.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Route Planner with Mode Options & Health Advisories
+                      if (_routeOptions.isNotEmpty && _selectedOption != null)
+                        RoutePlannerView(
+                          options: _routeOptions,
+                          selectedOption: _selectedOption!,
+                          onOptionSelected: _onSelectOption,
+                          onConfirmRoute: () {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Selected ${_selectedOption!.mode.displayName} route (${_selectedOption!.formattedDuration}).',
+                                ),
+                              ),
+                            );
+                          },
+                        )
+                      else if (_loadingRoutes)
+                        const Center(
+                          child: Padding(
+                            padding: EdgeInsets.all(24.0),
+                            child: CircularProgressIndicator(),
+                          ),
+                        )
+                      else
+                        Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text('Could not load road routes.'),
+                              const SizedBox(height: 8),
+                              OutlinedButton.icon(
+                                onPressed: _loadRoutes,
+                                icon: const Icon(Icons.refresh, size: 16),
+                                label: const Text('Retry'),
+                              ),
+                            ],
+                          ),
                         ),
-                      )
-                    else
-                      const Center(child: Text('Could not load road routes.')),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

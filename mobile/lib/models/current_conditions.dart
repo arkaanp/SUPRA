@@ -82,9 +82,9 @@ class ConditionSignal {
         source: json['source'] as String,
         message: json['message'] as String,
         kind: json['kind'] as String?,
-        validAt: json['valid_at'] == null
-            ? null
-            : DateTime.parse(json['valid_at'] as String),
+        validAt: json['valid_at'] is String
+            ? DateTime.tryParse(json['valid_at'] as String)
+            : null,
         data: json['data'] as Map<String, dynamic>?,
         receivedAt: DateTime.tryParse(json['received_at'] as String? ?? ''),
       );

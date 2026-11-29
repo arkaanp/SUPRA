@@ -24,8 +24,36 @@ class _CommutesScreenState extends State<CommutesScreen> {
     _load();
   }
 
+  static const _weekdayNames = [
+    'Mon',
+    'Tue',
+    'Wed',
+    'Thu',
+    'Fri',
+    'Sat',
+    'Sun',
+  ];
+
+  static String _kindLabel(String kind) => switch (kind) {
+    'home' => 'Home',
+    'work' => 'Work',
+    'school' => 'School',
+    _ => 'Custom',
+  };
+
+  static String _modeLabel(String mode) => switch (mode) {
+    'car' => 'Car',
+    'motorcycle' => 'Motorcycle',
+    'walk' => 'Walking',
+    'public_transit' => 'Public Transit',
+    _ => mode,
+  };
+
   Future<void> _load() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final places = await SupraService.instance.getSavedPlaces();
       final routines = await SupraService.instance.getRoutines();
@@ -150,7 +178,7 @@ class _CommutesScreenState extends State<CommutesScreen> {
                         child: ListTile(
                           title: Text(p.label),
                           subtitle: Text(
-                            '${p.kind} · ${p.point.latitude.toStringAsFixed(4)}, ${p.point.longitude.toStringAsFixed(4)}',
+                            '${_kindLabel(p.kind)} · ${p.point.latitude.toStringAsFixed(4)}, ${p.point.longitude.toStringAsFixed(4)}',
                           ),
                           onTap: () => _editPlace(p),
                           trailing: IconButton(
@@ -183,7 +211,7 @@ class _CommutesScreenState extends State<CommutesScreen> {
                             ListTile(
                               title: Text(r.label),
                               subtitle: Text(
-                                '${r.departureLabel} WIB · ${r.mode}\n${r.weekdays.map((d) => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][d]).join(', ')} · ${r.enabled ? 'Enabled' : 'Paused'}',
+                                '${r.departureLabel} WIB · ${_modeLabel(r.mode)}\n${r.weekdays.where((d) => d >= 0 && d < 7).map((d) => _weekdayNames[d]).join(', ')} · ${r.enabled ? 'Enabled' : 'Paused'}',
                               ),
                               onTap: () => _editRoutine(r),
                               trailing: IconButton(
@@ -197,12 +225,22 @@ class _CommutesScreenState extends State<CommutesScreen> {
                                 icon: const Icon(Icons.route),
                                 label: const Text('Plan now'),
                                 onPressed: () {
-                                  final origin = _places.firstWhere(
-                                        (p) => p.id == r.originId,
+                                  SavedPlace? origin;
+                                  SavedPlace? dest;
+                                  for (final p in _places) {
+                                    if (p.id == r.originId) origin = p;
+                                    if (p.id == r.destinationId) dest = p;
+                                  }
+                                  if (origin == null || dest == null) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Saved place missing. Edit this routine to re-select places.',
+                                        ),
                                       ),
-                                      dest = _places.firstWhere(
-                                        (p) => p.id == r.destinationId,
-                                      );
+                                    );
+                                    return;
+                                  }
                                   Navigator.pop(context);
                                   widget.onPlan!(origin, dest, r.mode);
                                 },
@@ -226,8 +264,11 @@ class _PlaceEditor extends StatefulWidget {
 }
 
 class _PlaceEditorState extends State<_PlaceEditor> {
+  static const _validKinds = ['home', 'work', 'school', 'custom'];
   late final _label = TextEditingController(text: widget.place?.label ?? '');
-  late String _kind = widget.place?.kind ?? 'custom';
+  late String _kind = _validKinds.contains(widget.place?.kind)
+      ? widget.place!.kind
+      : 'custom';
   late LatLng? _point = widget.place?.point;
   bool _busy = false;
   String? _error;
@@ -242,11 +283,14 @@ class _PlaceEditorState extends State<_PlaceEditor> {
       setState(() => _error = 'Choose a location and enter a label.');
       return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await SupraService.instance.savePlace(
         placeId: widget.place?.id,
-        label: _label.text,
+        label: _label.text.trim(),
         kind: _kind,
         point: _point!,
       );
@@ -271,12 +315,16 @@ class _PlaceEditorState extends State<_PlaceEditor> {
           decoration: const InputDecoration(labelText: 'Label'),
           maxLength: 120,
         ),
+        const SizedBox(height: 12),
         DropdownButtonFormField<String>(
           initialValue: _kind,
           decoration: const InputDecoration(labelText: 'Place type'),
           items: [
-            for (final k in ['home', 'work', 'school', 'custom'])
-              DropdownMenuItem(value: k, child: Text(k)),
+            for (final k in _validKinds)
+              DropdownMenuItem(
+                value: k,
+                child: Text(_CommutesScreenState._kindLabel(k)),
+              ),
           ],
           onChanged: _busy ? null : (v) => setState(() => _kind = v!),
         ),
@@ -298,12 +346,18 @@ class _PlaceEditorState extends State<_PlaceEditor> {
                   }
                 },
         ),
-        if (_point != null)
+        if (_point != null) ...[
+          const SizedBox(height: 8),
           Text(
             '${_point!.latitude.toStringAsFixed(5)}, ${_point!.longitude.toStringAsFixed(5)}',
+            style: Theme.of(context).textTheme.bodySmall,
           ),
-        if (_error != null)
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: 10),
           Text(_error!, style: const TextStyle(color: Colors.red)),
+        ],
+        const SizedBox(height: 20),
         FilledButton(
           onPressed: _busy ? null : _save,
           child: Text(_busy ? 'Saving…' : 'Save place'),
@@ -322,12 +376,22 @@ class _RoutineEditor extends StatefulWidget {
 }
 
 class _RoutineEditorState extends State<_RoutineEditor> {
+  static const _validModes = ['car', 'motorcycle', 'walk', 'public_transit'];
   late final _label = TextEditingController(text: widget.routine?.label ?? '');
-  late String _origin = widget.routine?.originId ?? widget.places.first.id,
-      _dest = widget.routine?.destinationId ?? widget.places.last.id;
-  late String _mode = widget.routine?.mode ?? 'car';
+  late String _origin = widget.places.any((p) => p.id == widget.routine?.originId)
+      ? widget.routine!.originId
+      : widget.places.first.id;
+  late String _dest =
+      widget.places.any((p) => p.id == widget.routine?.destinationId)
+      ? widget.routine!.destinationId
+      : widget.places.last.id;
+  late String _mode = _validModes.contains(widget.routine?.mode)
+      ? widget.routine!.mode
+      : 'car';
   late final Set<int> _days =
-      (widget.routine?.weekdays ?? [0, 1, 2, 3, 4]).toSet();
+      (widget.routine?.weekdays ?? [0, 1, 2, 3, 4])
+          .where((d) => d >= 0 && d < 7)
+          .toSet();
   late int _minute = widget.routine?.departureMinute ?? 420,
       _lead = widget.routine?.leadMinutes ?? 30;
   late bool _enabled = widget.routine?.enabled ?? true,
@@ -349,7 +413,10 @@ class _RoutineEditorState extends State<_RoutineEditor> {
       );
       return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await SupraService.instance.saveRoutine({
         'label': _label.text.trim(),
@@ -385,7 +452,8 @@ class _RoutineEditorState extends State<_RoutineEditor> {
           decoration: const InputDecoration(labelText: 'Routine name'),
           maxLength: 120,
         ),
-        for (final origin in [true, false])
+        const SizedBox(height: 12),
+        for (final origin in [true, false]) ...[
           DropdownButtonFormField<String>(
             initialValue: origin ? _origin : _dest,
             decoration: InputDecoration(labelText: origin ? 'From' : 'To'),
@@ -393,57 +461,75 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               for (final p in widget.places)
                 DropdownMenuItem(value: p.id, child: Text(p.label)),
             ],
-            onChanged: (v) => setState(() {
-              if (origin) {
-                _origin = v!;
-              } else {
-                _dest = v!;
-              }
-            }),
+            onChanged: _busy
+                ? null
+                : (v) => setState(() {
+                    if (origin) {
+                      _origin = v!;
+                    } else {
+                      _dest = v!;
+                    }
+                  }),
           ),
+          const SizedBox(height: 12),
+        ],
         DropdownButtonFormField<String>(
           initialValue: _mode,
           decoration: const InputDecoration(labelText: 'Travel mode'),
           items: [
-            for (final m in ['car', 'motorcycle', 'walk', 'public_transit'])
-              DropdownMenuItem(value: m, child: Text(m)),
+            for (final m in _validModes)
+              DropdownMenuItem(
+                value: m,
+                child: Text(_CommutesScreenState._modeLabel(m)),
+              ),
           ],
-          onChanged: (v) => setState(() => _mode = v!),
+          onChanged: _busy ? null : (v) => setState(() => _mode = v!),
         ),
+        const SizedBox(height: 14),
         Wrap(
-          spacing: 4,
+          spacing: 6,
+          runSpacing: 6,
           children: [
             for (var d = 0; d < 7; d++)
               FilterChip(
-                label: Text(
-                  ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][d],
-                ),
+                label: Text(_CommutesScreenState._weekdayNames[d]),
                 selected: _days.contains(d),
-                onSelected: (on) => setState(() {
-                  if (on) {
-                    _days.add(d);
-                  } else {
-                    _days.remove(d);
-                  }
-                }),
+                onSelected: _busy
+                    ? null
+                    : (on) => setState(() {
+                        if (on) {
+                          _days.add(d);
+                        } else {
+                          _days.remove(d);
+                        }
+                      }),
               ),
           ],
         ),
+        const SizedBox(height: 10),
         ListTile(
+          contentPadding: EdgeInsets.zero,
           title: const Text('Departure time (WIB)'),
           subtitle: Text(
             '${(_minute ~/ 60).toString().padLeft(2, '0')}:${(_minute % 60).toString().padLeft(2, '0')}',
           ),
-          onTap: () async {
-            final t = await showTimePicker(
-              context: context,
-              initialTime: TimeOfDay(hour: _minute ~/ 60, minute: _minute % 60),
-            );
-            if (t != null && mounted) {
-              setState(() => _minute = t.hour * 60 + t.minute);
-            }
-          },
+          trailing: const Icon(Icons.access_time),
+          onTap: _busy
+              ? null
+              : () async {
+                  final t = await showTimePicker(
+                    context: context,
+                    initialTime: TimeOfDay(
+                      hour: _minute ~/ 60,
+                      minute: _minute % 60,
+                    ),
+                  );
+                  if (t != null && mounted) {
+                    setState(() => _minute = t.hour * 60 + t.minute);
+                  }
+                },
         ),
+        const SizedBox(height: 8),
         DropdownButtonFormField<int>(
           initialValue: _lead,
           decoration: const InputDecoration(
@@ -451,28 +537,37 @@ class _RoutineEditorState extends State<_RoutineEditor> {
           ),
           items: [
             for (final n in {15, 30, 60, 120, 180, _lead}.toList()..sort())
-              DropdownMenuItem(value: n, child: Text('$n')),
+              DropdownMenuItem(value: n, child: Text('$n min')),
           ],
-          onChanged: (n) => setState(() => _lead = n!),
+          onChanged: _busy ? null : (n) => setState(() => _lead = n!),
         ),
+        const SizedBox(height: 12),
         SwitchListTile(
+          contentPadding: EdgeInsets.zero,
           title: const Text('Routine enabled'),
           value: _enabled,
-          onChanged: (v) => setState(() => _enabled = v),
+          onChanged: _busy ? null : (v) => setState(() => _enabled = v),
         ),
         SwitchListTile(
+          contentPadding: EdgeInsets.zero,
           title: const Text('Environmental and traffic alerts'),
           value: _alerts,
-          onChanged: (v) => setState(() => _alerts = v),
+          onChanged: _busy ? null : (v) => setState(() => _alerts = v),
         ),
         SwitchListTile(
-          title: const Text('Relevant verified news'),
-          subtitle: const Text('Requires a configured trusted incident feed.'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Relevant publisher news'),
+          subtitle: const Text(
+            'Receive verified commuter news near this routine.',
+          ),
           value: _news,
-          onChanged: (v) => setState(() => _news = v),
+          onChanged: _busy ? null : (v) => setState(() => _news = v),
         ),
-        if (_error != null)
+        if (_error != null) ...[
+          const SizedBox(height: 10),
           Text(_error!, style: const TextStyle(color: Colors.red)),
+        ],
+        const SizedBox(height: 16),
         FilledButton(
           onPressed: _busy ? null : _save,
           child: Text(_busy ? 'Saving…' : 'Save routine'),
