@@ -1,8 +1,12 @@
+import '../utils/display_text.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../widgets/source_info_button.dart';
+
 import 'package:flutter/foundation.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'package:supra_mobile_ui/models/notification.dart';
 
@@ -11,7 +15,6 @@ import '../widgets/news_severity_selector.dart';
 import 'settings_screen.dart';
 
 import 'package:supra_mobile_ui/services/supra_api_service.dart';
-import 'package:supra_mobile_ui/theme/app_theme.dart';
 import 'package:supra_mobile_ui/widgets/notification_tile.dart';
 
 /// Notifications inbox: Agent 2 proactive alerts with severity and read state.
@@ -143,7 +146,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       }
     } catch (error) {
       if (mounted && generation == _generation) {
-        setState(() => _error = '$error');
+        setState(() => _error = displayError(error));
       }
     } finally {
       if (mounted && generation == _generation) {
@@ -177,7 +180,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           _newsMinimum = previous.newsMinSeverity;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not save news filter: $error')),
+          SnackBar(
+            content: Text(
+              'Filter berita gagal disimpan: ${displayError(error)}',
+            ),
+          ),
         );
       }
     } finally {
@@ -208,7 +215,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Could not mark alert ${read ? "read" : "unread"}: $error',
+              'Gagal mengubah status peringatan ${read ? "menjadi sudah dibaca" : "menjadi belum dibaca"}: ${displayError(error)}',
             ),
           ),
         );
@@ -238,7 +245,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not mark all read: $error')),
+          SnackBar(
+            content: Text(
+              'Gagal menandai semua sudah dibaca: ${displayError(error)}',
+            ),
+          ),
         );
       }
     } finally {
@@ -269,7 +280,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Could not mark selected alerts unread: $error'),
+            content: Text(
+              'Gagal menandai pilihan belum dibaca: ${displayError(error)}',
+            ),
           ),
         );
       }
@@ -296,8 +309,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           SnackBar(
             content: Text(
               count == 0
-                  ? 'No read alerts to delete.'
-                  : 'Deleted $count read alert${count == 1 ? "" : "s"}.',
+                  ? 'Tidak ada peringatan yang sudah dibaca untuk dihapus.'
+                  : '$count peringatan yang sudah dibaca dihapus.',
             ),
           ),
         );
@@ -307,7 +320,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
-            SnackBar(content: Text('Could not delete read alerts: $error')),
+            SnackBar(
+              content: Text(
+                'Peringatan yang sudah dibaca gagal dihapus: ${displayError(error)}',
+              ),
+            ),
           );
       }
     } finally {
@@ -317,161 +334,105 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   void _showVerifiedNewsReader(AppNotification item) {
     if (!item.isRead) unawaited(_markRead(item.id));
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Padding(
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (readerContext) => Scaffold(
+          appBar: AppBar(title: const Text('Berita')),
+          body: ListView(
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFCBD5E1),
-                      borderRadius: BorderRadius.circular(2),
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
                     ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFDCFCE7),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: const Color(0xFF86EFAC)),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.newspaper_outlined,
-                            size: 13,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFDCFCE7),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: const Color(0xFF86EFAC)),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.newspaper_outlined,
+                          size: 13,
+                          color: Color(0xFF15803D),
+                        ),
+                        SizedBox(width: 4),
+                        Text(
+                          'LAPORAN BERITA',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
                             color: Color(0xFF15803D),
                           ),
-                          SizedBox(width: 4),
-                          Text(
-                            'PUBLISHER REPORT',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF15803D),
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
-                    const Spacer(),
-                    Text(
-                      item.timeLabel,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFF64748B),
-                        fontWeight: FontWeight.w600,
-                      ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    item.timeLabel,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Color(0xFF64748B),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                item.displayTitle,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: Color(0xFF0F172A),
+                  height: 1.3,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Text(
+                  item.displayBody,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFF334155),
+                    height: 1.45,
+                  ),
+                ),
+              ),
+              if (item.sourceUrl != null) ...[
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    SourceInfoButton(
+                      title: 'Sumber berita',
+                      details: item.sourceUrl!,
+                      url: item.sourceUrl,
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(readerContext),
+                      child: const Text('Tutup'),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                Text(
-                  item.title,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF0F172A),
-                    height: 1.3,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
-                  ),
-                  child: Text(
-                    item.messageBody,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      color: Color(0xFF334155),
-                      height: 1.45,
-                    ),
-                  ),
-                ),
-                if (item.sourceUrl != null) ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.link_rounded,
-                        size: 15,
-                        color: SupraTheme.brand,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'Sumber: ${item.sourceUrl}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: Color(0xFF475569),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () => Navigator.pop(ctx),
-                          child: const Text('Tutup'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: SupraTheme.brand,
-                            foregroundColor: Colors.white,
-                          ),
-                          icon: const Icon(Icons.open_in_new, size: 15),
-                          label: const Text('Buka Sumber'),
-                          onPressed: () async {
-                            final uri = Uri.tryParse(item.sourceUrl!);
-                            if (uri != null) {
-                              await launchUrl(uri);
-                            }
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
               ],
-            ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
@@ -485,16 +446,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       if (mounted) {
         setState(
           () => _checkStatus =
-              'Due-trip check queued. Pull to refresh for completed alerts. '
-              '${result['scheduler_enabled'] == true ? 'Scheduled checks enabled.' : 'Scheduled checks disabled on server.'} '
-              '${result['news_configured'] == true ? '' : 'News feed not configured.'}',
+              'Pemeriksaan jadwal perjalanan diantrekan. Tarik untuk memperbarui hasil peringatan. '
+              '${result['scheduler_enabled'] == true ? 'Pemeriksaan terjadwal aktif.' : 'Pemeriksaan terjadwal nonaktif di server.'} '
+              '${result['news_configured'] == true ? '' : 'Sumber berita belum dikonfigurasi.'}',
         );
       }
       if (mounted) await _refresh();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
+            .showSnackBar(SnackBar(content: Text(displayError(e))));
       }
     } finally {
       if (mounted) setState(() => _checking = false);
@@ -521,16 +482,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Alerts & News'),
+        title: const Text('Peringatan dan berita'),
         actions: [
           IconButton(
-            tooltip: 'Alert preferences',
+            tooltip: 'Preferensi peringatan',
             icon: const Icon(Icons.tune),
             onPressed: () async {
               await Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => Scaffold(
-                    appBar: AppBar(title: const Text('Alert preferences')),
+                    appBar: AppBar(title: const Text('Preferensi peringatan')),
                     body: const SettingsScreen(),
                   ),
                 ),
@@ -542,243 +503,267 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             },
           ),
           IconButton(
-            tooltip: 'Check due trips & news now',
+            tooltip: 'Periksa jadwal perjalanan dan berita',
             onPressed: _checking ? null : _checkNow,
             icon: const Icon(Icons.radar),
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed: _mutatingAlerts || unreadCount == 0
-                        ? null
-                        : () => unawaited(_markRead()),
-                    icon: const Icon(Icons.done_all, size: 18),
-                    label: const Text('Mark all read'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _mutatingAlerts
-                        ? null
-                        : () => unawaited(_deleteRead()),
-                    icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-                    label: const Text('Delete read alerts'),
-                  ),
-                  if (_selectedIds.isNotEmpty) ...[
-                    FilledButton.tonalIcon(
-                      onPressed:
-                          _mutatingAlerts ||
-                              !visibleItems.any(
-                                (n) => _selectedIds.contains(n.id) && n.isRead,
-                              )
-                          ? null
-                          : () => unawaited(_markSelectedUnread()),
-                      icon: const Icon(
-                        Icons.mark_email_unread_outlined,
-                        size: 18,
-                      ),
-                      label: const Text('Mark selected unread'),
-                    ),
-                    TextButton(
-                      onPressed: _mutatingAlerts
-                          ? null
-                          : () => setState(() => _selectedIds.clear()),
-                      child: Text('Clear (${_selectedIds.length} selected)'),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
-            ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  ChoiceChip(
-                    selected: _selectedFilter == 'all',
-                    label: Text(
-                      'Semua (${visibleItems.length})',
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (_) => setState(() => _selectedFilter = 'all'),
-                  ),
-                  const SizedBox(width: 8),
-                  ChoiceChip(
-                    selected: _selectedFilter == 'verified_news',
-                    avatar: const Icon(
-                      Icons.newspaper_outlined,
-                      size: 14,
-                      color: Color(0xFF15803D),
-                    ),
-                    label: Text(
-                      'Publisher News ($verifiedNewsCount)',
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (_) =>
-                        setState(() => _selectedFilter = 'verified_news'),
-                  ),
-                  const SizedBox(width: 8),
-                  ChoiceChip(
-                    selected: _selectedFilter == 'hazard',
-                    label: const Text(
-                      'Peringatan Cuaca & AQI',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (_) =>
-                        setState(() => _selectedFilter = 'hazard'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (_checkStatus != null)
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(_checkStatus!, style: const TextStyle(fontSize: 12)),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-            child: NewsSeveritySelector(
-              value: _newsMinimum,
-              onChanged: _savingFilter ? null : _saveSeverity,
-            ),
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 14),
-            child: Text(
-              'Filters news and saves your delivery preference. Weather/AQI alerts keep their own settings.',
-              style: TextStyle(fontSize: 11),
-            ),
-          ),
-          for (final trip in SupraService.instance.activeTrips.take(3))
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.route),
-              title: Text(trip.name),
-              subtitle: const Text(
-                'Current-trip alert subscription (up to 4 hours)',
-              ),
-              trailing: TextButton(
-                child: const Text('End alerts'),
-                onPressed: () async {
-                  try {
-                    await SupraService.instance.finishTrip(trip.id);
-                    if (mounted) setState(() {});
-                  } catch (e) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context)
-                          .showSnackBar(SnackBar(content: Text('$e')));
-                    }
-                  }
-                },
-              ),
-            ),
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: _refresh,
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _error != null
-                  ? ListView(
+      body: RefreshIndicator(
+        onRefresh: _refresh,
+        child: CustomScrollView(
+          key: const ValueKey('alerts-page-scroll'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverList.list(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        ListTile(title: Text(_error!)),
-                        TextButton(
-                          onPressed: _refresh,
-                          child: const Text('Retry'),
+                        FilledButton.tonalIcon(
+                          onPressed: _mutatingAlerts || unreadCount == 0
+                              ? null
+                              : () => unawaited(_markRead()),
+                          icon: const Icon(Icons.done_all, size: 18),
+                          label: const Text('Tandai semua sudah dibaca'),
                         ),
-                      ],
-                    )
-                  : filteredItems.isEmpty
-                  ? ListView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      children: const [
-                        SizedBox(
-                          height: 300,
-                          child: Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.notifications_none,
-                                  size: 64,
-                                  color: Color(0xFFCBD5E1),
-                                ),
-                                SizedBox(height: 16),
-                                Text(
-                                  'No alerts yet',
-                                  style: TextStyle(fontWeight: FontWeight.w700),
-                                ),
-                                Text(
-                                  'Save a routine or confirm a trip. Check due trips with the radar button.',
-                                  style: TextStyle(color: Color(0xFF64748B)),
-                                ),
-                              ],
+                        OutlinedButton.icon(
+                          onPressed: _mutatingAlerts
+                              ? null
+                              : () => unawaited(_deleteRead()),
+                          icon: const Icon(
+                            Icons.delete_sweep_outlined,
+                            size: 18,
+                          ),
+                          label: const Text('Hapus yang sudah dibaca'),
+                        ),
+                        if (_selectedIds.isNotEmpty) ...[
+                          FilledButton.tonalIcon(
+                            onPressed:
+                                _mutatingAlerts ||
+                                    !visibleItems.any(
+                                      (n) =>
+                                          _selectedIds.contains(n.id) &&
+                                          n.isRead,
+                                    )
+                                ? null
+                                : () => unawaited(_markSelectedUnread()),
+                            icon: const Icon(
+                              Icons.mark_email_unread_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('Tandai pilihan belum dibaca'),
+                          ),
+                          TextButton(
+                            onPressed: _mutatingAlerts
+                                ? null
+                                : () => setState(() => _selectedIds.clear()),
+                            child: Text(
+                              'Batal pilih (${_selectedIds.length} dipilih)',
                             ),
                           ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    border: Border(
+                      bottom: BorderSide(color: Color(0xFFE2E8F0)),
+                    ),
+                  ),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        ChoiceChip(
+                          selected: _selectedFilter == 'all',
+                          label: Text(
+                            'Semua (${visibleItems.length})',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              setState(() => _selectedFilter = 'all'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          selected: _selectedFilter == 'verified_news',
+                          avatar: const Icon(
+                            Icons.newspaper_outlined,
+                            size: 14,
+                            color: Color(0xFF15803D),
+                          ),
+                          label: Text(
+                            'Berita ($verifiedNewsCount)',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              setState(() => _selectedFilter = 'verified_news'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          selected: _selectedFilter == 'hazard',
+                          label: const Text(
+                            'Peringatan Cuaca & AQI',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              setState(() => _selectedFilter = 'hazard'),
                         ),
                       ],
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      itemCount: filteredItems.length,
-                      itemBuilder: (context, i) {
-                        final item = filteredItems[i];
-                        final isNews =
-                            item.sourceUrl != null &&
-                            item.sourceUrl!.trim().isNotEmpty;
-                        return NotificationTile(
-                          notification: item,
-                          selected: _selectedIds.contains(item.id),
-                          actionsEnabled: !_mutatingAlerts,
-                          onSelectionChanged: (selected) => setState(() {
-                            if (selected) {
-                              _selectedIds.add(item.id);
-                            } else {
-                              _selectedIds.remove(item.id);
-                            }
-                          }),
-                          onToggleRead: () =>
-                              unawaited(_setReadState(item.id, !item.isRead)),
-                          onTap: isNews
-                              ? () => _showVerifiedNewsReader(item)
-                              : () => _markRead(item.id),
-                          onReadNews: isNews
-                              ? () => _showVerifiedNewsReader(item)
-                              : null,
-                        );
+                    ),
+                  ),
+                ),
+                if (_checkStatus != null)
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(
+                      _checkStatus!,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                  child: NewsSeveritySelector(
+                    value: _newsMinimum,
+                    onChanged: _savingFilter ? null : _saveSeverity,
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 14),
+                  child: Text(
+                    'Saring berita dan simpan preferensi pengiriman. Peringatan cuaca dan AQI mengikuti pengaturannya masing-masing.',
+                    style: TextStyle(fontSize: 11),
+                  ),
+                ),
+                for (final trip in SupraService.instance.activeTrips.take(3))
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.route),
+                    title: Text(trip.name),
+                    subtitle: const Text(
+                      'Peringatan perjalanan aktif (maksimal 4 jam)',
+                    ),
+                    trailing: TextButton(
+                      child: const Text('Hentikan peringatan'),
+                      onPressed: () async {
+                        try {
+                          await SupraService.instance.finishTrip(trip.id);
+                          if (mounted) setState(() {});
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(displayError(e))),
+                            );
+                          }
+                        }
                       },
                     ),
+                  ),
+              ],
             ),
-          ),
-        ],
+            if (_loading)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              )
+            else if (_error != null)
+              SliverList.list(
+                children: [
+                  ListTile(title: Text(_error!)),
+                  TextButton(
+                    onPressed: _refresh,
+                    child: const Text('Coba lagi'),
+                  ),
+                ],
+              )
+            else if (filteredItems.isEmpty)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Column(
+                    children: [
+                      Icon(
+                        Icons.notifications_none,
+                        size: 64,
+                        color: Color(0xFFCBD5E1),
+                      ),
+                      SizedBox(height: 16),
+                      Text(
+                        'Belum ada peringatan',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        'Simpan rutinitas atau konfirmasi perjalanan. Gunakan tombol radar untuk memeriksa jadwal perjalanan.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Color(0xFF64748B)),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.only(bottom: 16),
+                sliver: SliverList.builder(
+                  itemCount: filteredItems.length,
+                  itemBuilder: (context, i) {
+                    final item = filteredItems[i];
+                    final isNews =
+                        item.sourceUrl != null &&
+                        item.sourceUrl!.trim().isNotEmpty;
+                    return NotificationTile(
+                      notification: item,
+                      selected: _selectedIds.contains(item.id),
+                      actionsEnabled: !_mutatingAlerts,
+                      onSelectionChanged: (selected) => setState(() {
+                        if (selected) {
+                          _selectedIds.add(item.id);
+                        } else {
+                          _selectedIds.remove(item.id);
+                        }
+                      }),
+                      onToggleRead: () =>
+                          unawaited(_setReadState(item.id, !item.isRead)),
+                      onTap: isNews
+                          ? () => _showVerifiedNewsReader(item)
+                          : () => _markRead(item.id),
+                      onReadNews: isNews
+                          ? () => _showVerifiedNewsReader(item)
+                          : null,
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

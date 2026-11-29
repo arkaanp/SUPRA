@@ -4,6 +4,21 @@ This is the mobile package in the monorepo; Axum lives in `../backend/`.
 Flutter is managed with **FVM** (`.fvmrc` uses the reference project's stable
 channel). Use `fvm flutter` / `fvm dart`, not an unrelated system SDK.
 
+## Interface language and data times
+
+The app uses Indonesian (`id_ID`), including built-in date/time dialogs. Familiar
+account terms such as login, sign up, username and password remain in use.
+API field names, status codes and stored enum values retain their original format;
+display labels are translated separately. User-entered names and publisher titles
+keep their original text.
+
+With ML disabled, Home shows **Pembaruan data terakhir** for weather, air quality
+and traffic. Weather uses its issue time when provided; other readings use their
+valid/observation time, or the original fetch time if observation time is absent.
+All labels include a WIB date and time. Retaining cached readings after a failed
+refresh preserves those timestamps and marks them as **data lama**. Missing
+readings have no invented update time.
+
 ## Run locally
 
 1. Install/select the configured SDK with `fvm install`.
@@ -31,14 +46,61 @@ localhost. A physical device needs a reachable LAN address or forwarding.
 production; Android cleartext HTTP is enabled only for debug. Rebuild after
 changing defines.
 
+## Install the demo on a phone
+
+From `mobile/`, prepare `config/device.json` with `SUPRA_API_URL` set to
+`https://supra-demo-api.onrender.com` and the matching Supabase project URL and
+publishable key. The build config contains only public settings.
+
+### Android
+
+Install Android Studio and the Android SDK, accept the SDK licenses, and verify
+the Android toolchain. [Flutter Android setup](https://docs.flutter.dev/platform-integration/android/setup)
+
+```bash
+fvm flutter doctor --android-licenses
+fvm flutter doctor -v
+fvm flutter pub get
+fvm flutter build apk --release --dart-define-from-file=config/device.json
+```
+
+Transfer `build/app/outputs/flutter-apk/app-release.apk` to the phone and open
+the file to install it. For a USB install, enable USB debugging, authorize the
+computer on your phone, and run `adb install -r build/app/outputs/flutter-apk/app-release.apk`.
+The repository currently signs release builds with the debug key for demos.
+Configure release signing and a unique Android application ID before publishing
+an app bundle to Google Play. [Flutter Android release guide](https://docs.flutter.dev/deployment/android)
+
+### iPhone
+
+Use macOS with Xcode. Open `ios/Runner.xcworkspace`, choose a unique bundle ID,
+and select your Apple development team under **Runner → Signing & Capabilities**.
+Connect the iPhone, enable Developer Mode, and select it as the run destination.
+For direct testing, use the first command below with the ID shown by
+`fvm flutter devices`. For TestFlight with an enrolled Apple Developer team,
+use the second command to create the signed archive and IPA and upload the
+archive to App Store Connect. [Flutter iOS setup](https://docs.flutter.dev/platform-integration/ios/setup) · [Flutter iOS release guide](https://docs.flutter.dev/deployment/ios)
+
+```bash
+BYPASS_PERMISSION_LOCATION_ALWAYS=1 fvm flutter run --release -d DEVICE_ID --dart-define-from-file=config/device.json
+BYPASS_PERMISSION_LOCATION_ALWAYS=1 fvm flutter build ipa --release --dart-define-from-file=config/device.json
+```
+
+On the phone, sign in and open **Home → Change Location → Use current location**.
+In **Trip**, open either endpoint picker, use the same button, and confirm the
+pin. Allow location access while using the app. You can still select a landmark,
+search, or place a map pin if location access is denied or the device is
+outside Greater Jakarta.
+
 ## Supported behavior
 
-- Supabase email/password registration, email confirmation, sign-in, restored
-  sessions, token refresh and sign-out. With confirmation enabled, confirm the
-  email and return to sign-in; the app doesn't require an email deep link.
-- After login/session restoration, authenticated `POST /api/users` synchronizes
-  the profile before loading data. All API calls send the current bearer token;
-  no password, email or caller-selected user UUID is used to authenticate Axum.
+- Enter a username and password to create an account and sign in. Profile lets
+  signed-in users rename their username and change their password. Sign in with
+  the new handle after renaming. Keep the password safe because the app provides
+  no forgotten-password reset.
+- The Rust backend provisions accounts and exchanges username credentials with
+  Supabase over HTTPS. The SDK restores and refreshes the session. Protected
+  API calls use bearer tokens.
 - Saved trips load from `GET /api/trips`; create/delete uses the matching API.
   Departure is sent as UTC and displayed in local time. Trip edits and route
   editing are not exposed by this UI yet.
@@ -111,9 +173,6 @@ previous binaries containing them were distributed.
 
 ## Commute features, advice & alerts
 
-- **Password recovery**: Available on both Login and Profile screens. Supports
-  email request, 6-digit OTP code verification, and password updating. Web and
-  mobile deep linking capture `io.supabase.supra://login-callback`.
 - **Saved places & routines**: Create and edit Home, Work, School, and Custom
   places. Configure daily routines with departure minute (WIB), weekdays, lead
   times, and alerts/news preferences.

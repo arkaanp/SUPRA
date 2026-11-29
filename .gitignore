@@ -21,6 +21,7 @@
 /mobile/android/local.properties
 /mobile/**/ephemeral/
 /mobile/config/local.json
+/mobile/config/device.json
 
 # Copied private guidelines remain local.
 /mobile/instructions/
@@ -33,3 +34,6 @@
 /ml/artifacts/*.pt*
 **/__pycache__/
 /testing/ml-training.log
+
+# Generated OCI release includes the locally trained model.
+/deploy/oracle/dist/

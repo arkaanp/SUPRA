@@ -1,12 +1,19 @@
 //! Read-only provider adapters. Never store live responses as training labels or
 //! predictions. Provider failures are isolated and returned as signal states.
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+    time::Duration,
+};
 
 use axum::{Json, extract::Extension};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::Semaphore;
+use std::collections::{BTreeMap, HashMap};
+use tokio::sync::{Mutex, Semaphore};
 
 use crate::{
     error::{AppError, AppResult},
@@ -58,12 +65,17 @@ pub struct ConditionsService {
     client: reqwest::Client,
     open_meteo: String,
     bmkg: String,
+    met_worker: String,
     openaq: String,
     cams: String,
+    cams_key: Option<String>,
     tomtom: String,
     openaq_key: Option<String>,
     tomtom_key: Option<String>,
     permits: Arc<Semaphore>,
+    meteo_retry_at: Arc<AtomicI64>,
+    cams_retry_at: Arc<AtomicI64>,
+    station_indices: Arc<Mutex<HashMap<u64, (std::time::Instant, Signal)>>>,
 }
 
 impl ConditionsService {
@@ -74,32 +86,75 @@ impl ConditionsService {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty())
         }
+        let cams_key = key("OPEN_METEO_API_KEY");
+        let cams_host = if cams_key.is_some() {
+            "customer-air-quality-api"
+        } else {
+            "air-quality-api"
+        };
         Self {
             client: reqwest::Client::builder()
+                .user_agent("SUPRA-Commute/1.0")
                 .connect_timeout(Duration::from_secs(2))
                 .timeout(Duration::from_secs(4))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("HTTP client configuration"),
             open_meteo: "https://api.open-meteo.com/v1/forecast".into(),
+            met_worker: format!("{}/v1/weather", crate::intelligence::base_url()),
             bmkg: "https://api.bmkg.go.id/publik/prakiraan-cuaca".into(),
             openaq: "https://api.openaq.org/v3".into(),
-            cams: "https://air-quality-api.open-meteo.com/v1/air-quality".into(),
+            cams: format!("https://{cams_host}.open-meteo.com/v1/air-quality"),
+            cams_key,
             tomtom: "https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/16/json"
                 .into(),
             openaq_key: key("OPENAQ_API_KEY"),
             tomtom_key: key("TOMTOM_API_KEY"),
             permits: Arc::new(Semaphore::new(8)),
+            meteo_retry_at: Default::default(),
+            cams_retry_at: Default::default(),
+            station_indices: Default::default(),
         }
     }
 
     async fn get(&self, request: reqwest::RequestBuilder) -> Result<Value, &'static str> {
+        self.get_with_backoff(request, None).await
+    }
+
+    async fn get_with_backoff(
+        &self,
+        request: reqwest::RequestBuilder,
+        retry_at: Option<&AtomicI64>,
+    ) -> Result<Value, &'static str> {
+        if retry_at.is_some_and(|time| time.load(Ordering::Relaxed) > Utc::now().timestamp()) {
+            return Err("provider_rate_limited");
+        }
         // Do not log reqwest errors or URLs: TomTom credentials are in query strings.
         let response = request.send().await.map_err(|_| "provider_unreachable")?;
         match response.status().as_u16() {
             200 => {}
-            401 | 403 => return Err("provider_access_denied"),
-            429 => return Err("provider_rate_limited"),
+            401 => return Err("provider_invalid_credentials"),
+            403 => return Err("provider_access_denied"),
+            429 => {
+                if let Some(time) = retry_at {
+                    let now = Utc::now().timestamp();
+                    let until = response
+                        .headers()
+                        .get("Retry-After")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|s| {
+                            s.parse::<u32>()
+                                .ok()
+                                .map(|n| now + i64::from(n))
+                                .or_else(|| {
+                                    DateTime::parse_from_rfc2822(s).ok().map(|t| t.timestamp())
+                                })
+                        })
+                        .unwrap_or(now + 300);
+                    time.fetch_max(until, Ordering::Relaxed);
+                }
+                return Err("provider_rate_limited");
+            }
             _ => return Err("provider_error"),
         }
         // Bound payload memory even if an upstream sends an oversized response.
@@ -114,20 +169,38 @@ impl ConditionsService {
         serde_json::from_slice(&body).map_err(|_| "invalid_provider_response")
     }
 
-    async fn weather(&self, q: &ConditionsQuery) -> Signal {
+    async fn preferred_weather(&self, q: &ConditionsQuery) -> Signal {
         let primary = async {
-            self.get(self.client.get(&self.open_meteo).query(&[
+            let request = || {
+                self.client.get(&self.open_meteo).query(&[
             ("latitude", q.latitude.to_string()), ("longitude", q.longitude.to_string()),
             ("current", "temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m".into()),
             ("timeformat", "unixtime".into()), ("timezone", "GMT".into()),
             ("temperature_unit", "celsius".into()), ("wind_speed_unit", "kmh".into()),
             ("precipitation_unit", "mm".into()),
-        ])).await.and_then(|value| parse_weather(&value))
+            ])
+            };
+            let first = self
+                .get_with_backoff(request(), Some(&self.meteo_retry_at))
+                .await;
+            let response = if first == Err("provider_unreachable") {
+                self.get_with_backoff(request(), Some(&self.meteo_retry_at))
+                    .await
+            } else {
+                first
+            };
+            response.and_then(|value| parse_weather(&value))
+        };
+        let primary = async {
+            tokio::time::timeout(Duration::from_secs(5), primary)
+                .await
+                .unwrap_or(Err("provider_timeout"))
         };
         let Some(code) = &q.adm4 else {
-            return primary
-                .await
-                .unwrap_or_else(|reason| Signal::missing("open_meteo", reason));
+            return primary.await.unwrap_or_else(|reason| {
+                tracing::warn!(open_meteo = reason, "Weather source unavailable");
+                Signal::missing("open_meteo", reason)
+            });
         };
         let secondary = async {
             self.get(self.client.get(&self.bmkg).query(&[("adm4", code)]))
@@ -139,30 +212,69 @@ impl ConditionsService {
             (Ok(a), Ok(b)) => closest_weather(a, b, Utc::now()),
             (Ok(a), Err(_)) => a,
             (Err(_), Ok(b)) => b,
-            (Err(_), Err(reason)) => Signal::missing("bmkg", reason),
+            (Err(open_meteo), Err(bmkg)) => {
+                tracing::warn!(open_meteo, bmkg, "Both weather sources unavailable");
+                Signal::missing("bmkg", bmkg)
+            }
         }
     }
 
-    async fn air_quality(&self, q: &ConditionsQuery) -> Signal {
-        // Reserve time for the alternate provider even when station discovery is slow.
-        let station = tokio::time::timeout(Duration::from_secs(3), self.station_air(q))
-            .await
-            .unwrap_or_else(|_| Signal::missing("openaq", "provider_timeout"));
-        if station.status == "available" {
-            return station;
+    async fn weather(&self, q: &ConditionsQuery) -> Signal {
+        let preferred = self.preferred_weather(q).await;
+        if preferred.status == "available" {
+            return preferred;
         }
-        let alternative = self
-            .get(self.client.get(&self.cams).query(&[
-                ("latitude", q.latitude.to_string()),
-                ("longitude", q.longitude.to_string()),
-                ("current", "pm2_5,us_aqi".into()),
-                ("domains", "cams_global".into()),
-                ("timezone", "GMT".into()),
-                ("timeformat", "unixtime".into()),
-            ]))
+        let alternate = self.get(self.client.get(&self.met_worker).query(&[
+            ("latitude", q.latitude), ("longitude", q.longitude)
+        ])).await.and_then(|data| {
+            let valid_at = data["valid_at"].as_str()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|t| t.to_utc()).ok_or("invalid_provider_response")?;
+            let age = Utc::now() - valid_at;
+            if age < chrono::Duration::zero() || age >= chrono::Duration::hours(1) {
+                return Err("stale_provider_data");
+            }
+            number(&data, "temperature_c", -60., 65.)?;
+            number(&data, "precipitation_mm", 0., 1000.)?;
+            Ok(Signal { status: "available", source: "met_norway", kind: Some("provider_forecast"),
+                valid_at: Some(valid_at), message: "Prakiraan per jam dari MET Norway (https://api.met.no/), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Curah hujan mencakup satu jam ke depan.".into(),
+                data: Some(data) })
+        });
+        alternate.unwrap_or_else(|reason| Signal::missing("met_norway", reason))
+    }
+
+    async fn cams_air(&self, q: &ConditionsQuery) -> Result<Signal, &'static str> {
+        let mut request = self.client.get(&self.cams).query(&[
+            ("latitude", q.latitude.to_string()),
+            ("longitude", q.longitude.to_string()),
+            ("current", "pm2_5,us_aqi".into()),
+            ("domains", "cams_global".into()),
+            ("timezone", "GMT".into()),
+            ("timeformat", "unixtime".into()),
+        ]);
+        if let Some(key) = &self.cams_key {
+            request = request.query(&[("apikey", key)]);
+        }
+        self.get_with_backoff(request, Some(&self.cams_retry_at))
             .await
-            .and_then(|v| parse_cams(&v));
-        match alternative {
+            .and_then(|value| parse_cams(&value))
+    }
+
+    async fn air_quality(&self, q: &ConditionsQuery) -> (Signal, Option<Signal>) {
+        let (station, model) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(3), self.station_air(q)),
+            self.cams_air(q),
+        );
+        let station = station.unwrap_or_else(|_| Signal::missing("openaq", "provider_timeout"));
+        if station.status == "available" {
+            // Station PM2.5 and model AQI have different valid times and provenance.
+            let index = match model {
+                Ok(signal) => Some(signal),
+                Err(_) => self.station_index(&station).await,
+            };
+            return (station, index);
+        }
+        let air = match model {
             Ok(signal) => signal,
             Err(_)
                 if station
@@ -172,7 +284,53 @@ impl ConditionsService {
                 station
             }
             Err(reason) => Signal::missing("open_meteo_cams", reason),
+        };
+        (air, None)
+    }
+
+    async fn station_index(&self, station: &Signal) -> Option<Signal> {
+        let sensor = station.data.as_ref()?["sensor_id"].as_u64()?;
+        if let Some((fetched, index)) = self.station_indices.lock().await.get(&sensor) {
+            if fetched.elapsed() < Duration::from_secs(600) {
+                let mut index = index.clone();
+                index.data.as_mut()?["distance_km"] = station.data.as_ref()?["distance_km"].clone();
+                return Some(index);
+            }
         }
+        let key = self.openaq_key.as_ref()?;
+        let now = Utc::now();
+        let request = self
+            .client
+            .get(format!("{}/sensors/{sensor}/hours", self.openaq))
+            .header("X-API-Key", key)
+            .query(&[
+                (
+                    "datetime_from",
+                    (now - chrono::Duration::hours(13)).to_rfc3339(),
+                ),
+                ("datetime_to", now.to_rfc3339()),
+                ("limit", "100".into()),
+            ]);
+        let value = self.get(request).await.ok()?;
+        let mut index = nowcast_index(&value, now)?;
+        let data = index.data.as_mut()?.as_object_mut()?;
+        for field in [
+            "station_id",
+            "station_name",
+            "distance_km",
+            "coordinates",
+            "provider",
+            "owner",
+            "licenses",
+        ] {
+            data.insert(field.into(), station.data.as_ref()?[field].clone());
+        }
+        let mut cache = self.station_indices.lock().await;
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(sensor, (std::time::Instant::now(), index.clone()));
+        Some(index)
     }
 
     async fn station_air(&self, q: &ConditionsQuery) -> Signal {
@@ -259,7 +417,7 @@ impl ConditionsService {
         stale.unwrap_or_else(|| {
             Signal::missing(
                 "openaq",
-                "No usable PM2.5 reading from the nearest three stations within 25 km.",
+                "Data PM2.5 yang dapat digunakan tidak ditemukan dari tiga stasiun terdekat dalam 25 km.",
             )
         })
     }
@@ -291,9 +449,9 @@ impl ConditionsService {
                 .await
                 .unwrap_or_else(|_| Signal::missing(source, "provider_timeout"))
         }
-        let (weather, air_quality, traffic) = tokio::join!(
-            bounded("open_meteo", self.weather(q)),
-            bounded("openaq", self.air_quality(q)),
+        let (weather, (air_quality, air_index), traffic) = tokio::join!(
+            self.weather(q),
+            self.air_quality(q),
             bounded("tomtom", self.traffic(q)),
         );
         ConditionsResponse {
@@ -302,12 +460,11 @@ impl ConditionsService {
             retrieved_at: Utc::now(),
             weather,
             air_quality,
+            air_index,
             traffic,
         }
     }
 }
-
-
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Signal {
@@ -339,6 +496,8 @@ pub struct ConditionsResponse {
     pub retrieved_at: DateTime<Utc>,
     pub weather: Signal,
     pub air_quality: Signal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_index: Option<Signal>,
     pub traffic: Signal,
 }
 
@@ -382,7 +541,7 @@ fn parse_cams(value: &Value) -> Result<Signal, &'static str> {
     let pm = number(c, "pm2_5", 0.0, 2000.0)?;
     let aqi = number(c, "us_aqi", 0.0, 2000.0)?;
     Ok(Signal { status:"available", source:"open_meteo_cams", kind:Some("model_estimate"),
-        valid_at:Some(at), message:"CAMS global via Open-Meteo (https://open-meteo.com/), CC BY 4.0. Approx. 45 km grid model estimate; not a local station or street-level reading. US AQI supplied by provider.".into(),
+        valid_at:Some(at), message:"CAMS global melalui Open-Meteo (https://open-meteo.com/), CC BY 4.0. Perkiraan model dengan resolusi sekitar 45 km, bukan pengamatan stasiun lokal atau ruas jalan. AQI AS berasal dari penyedia.".into(),
         data:Some(serde_json::json!({"pm25_ug_m3":pm,"aqi":aqi,"aqi_standard":"US EPA",
             "model_latitude":value["latitude"],"model_longitude":value["longitude"],"resolution_km":45})) })
 }
@@ -409,7 +568,7 @@ fn parse_weather(value: &Value) -> Result<Signal, &'static str> {
         .filter(|v| *v > 0 && *v <= 3600)
         .ok_or("invalid_provider_response")?;
     Ok(Signal { status: "available", source: "open_meteo", kind: Some("model_estimate"), valid_at: Some(time),
-        message: "Weather data by Open-Meteo.com (https://open-meteo.com/). Model estimate, not a station observation.".into(),
+        message: "Data cuaca dari Open-Meteo.com (https://open-meteo.com/). Perkiraan model, bukan pengamatan stasiun.".into(),
         data: Some(serde_json::json!({ "temperature_c": temperature, "humidity_percent": humidity,
             "precipitation_mm": precipitation, "interval_seconds": interval, "wind_speed_kmh": wind,
             "weather_code": current["weather_code"], "model_latitude": value["latitude"], "model_longitude": value["longitude"] })) })
@@ -423,7 +582,7 @@ fn parse_bmkg(value: &Value, q: &ConditionsQuery) -> Result<Signal, &'static str
     let lat = number(location, "lat", -90.0, 90.0)?;
     let lon = number(location, "lon", -180.0, 180.0)?;
     if distance_km(q.latitude, q.longitude, lat, lon) > 15.0 {
-        return Err("BMKG village is too far from the requested coordinates");
+        return Err("Kelurahan BMKG terlalu jauh dari koordinat yang diminta");
     }
     let mut entries = Vec::new();
     for area in value["data"]
@@ -454,7 +613,7 @@ fn parse_bmkg(value: &Value, q: &ConditionsQuery) -> Result<Signal, &'static str
     entries.sort_by_key(|(time, _)| (*time - Utc::now()).num_seconds().abs());
     let (time, entry) = entries
         .first()
-        .ok_or("No upcoming BMKG forecast within six hours")?;
+        .ok_or("Prakiraan BMKG dalam enam jam ke depan belum tersedia")?;
     let issued = entry["analysis_date"]
         .as_str()
         .and_then(|s| {
@@ -476,8 +635,9 @@ fn parse_bmkg(value: &Value, q: &ConditionsQuery) -> Result<Signal, &'static str
     let temperature = number(entry, "t", -60.0, 65.0)?;
     let humidity = number(entry, "hu", 0.0, 100.0)?;
     Ok(Signal { status: "available", source: "bmkg", kind: Some("provider_forecast"), valid_at: Some(*time),
-        message: "Sumber: BMKG (https://www.bmkg.go.id/). Three-hourly forecast nearest to now, not a station observation. Selected by forecast valid-time distance when BMKG is closer than Open-Meteo.".into(),
+        message: "Sumber: BMKG (https://www.bmkg.go.id/). Prakiraan tiga jam yang waktu berlakunya paling dekat dengan saat ini, bukan pengamatan stasiun. Dipilih saat selisih waktunya lebih kecil daripada Open-Meteo.".into(),
         data: Some(serde_json::json!({ "temperature_c": temperature, "humidity_percent": humidity,
+            "precipitation_mm": number(entry, "tp", 0.0, 1000.0).ok(),
             "description": entry["weather_desc"], "wind_speed_kmh": entry["ws"], "issued_at": issued, "village": location["desa"],
             "model_latitude": lat, "model_longitude": lon })) })
 }
@@ -506,15 +666,84 @@ fn parse_air_quality(station: &Value, latest: &Value, distance: f64) -> Option<S
         if time > Utc::now() + chrono::Duration::minutes(15) {
             continue;
         }
-        readings.push((time, value));
+        readings.push((time, value, sensor["id"].as_u64()?));
     }
-    let (time, value) = readings.into_iter().max_by_key(|(t, _)| *t)?;
+    let (time, value, sensor_id) = readings.into_iter().max_by_key(|(t, _, _)| *t)?;
     let stale = time < Utc::now() - chrono::Duration::hours(MAX_AIR_AGE_HOURS);
     Some(Signal { status: if stale { "stale" } else { "available" }, source: "openaq", kind: Some("station_observation"), valid_at: Some(time),
-        message: "OpenAQ (https://openaq.org/), attributed to the station's provider/owner below. Nearby station PM2.5 is not a computed AQI or a measurement at your exact point.".into(),
-        data: Some(serde_json::json!({ "pm25_ug_m3": value, "station_id": station["id"],
+        message: "OpenAQ (https://openaq.org/), dengan atribusi penyedia atau pemilik stasiun di bawah. PM2.5 stasiun terdekat bukan nilai AQI atau pengukuran tepat di titik Anda.".into(),
+        data: Some(serde_json::json!({ "pm25_ug_m3": value, "sensor_id": sensor_id, "station_id": station["id"],
             "station_name": station["name"], "distance_km": distance, "coordinates": station["coordinates"],
             "provider": station["provider"], "owner": station["owner"], "licenses": station["licenses"] })) })
+}
+
+/// EPA PM2.5 NowCast with the current breakpoint table. Hourly period end
+/// timestamps keep gaps in their original age slots.
+fn nowcast_index(value: &Value, now: DateTime<Utc>) -> Option<Signal> {
+    let anchor = now.timestamp() / 3600 * 3600;
+    let mut hours = BTreeMap::new();
+    for row in value["results"].as_array()? {
+        if row["parameter"]["name"] != "pm25"
+            || !matches!(
+                row["parameter"]["units"].as_str()?,
+                "µg/m³" | "μg/m³" | "ug/m3"
+            )
+            || row["flagInfo"]["hasFlags"] == true
+            || row["coverage"]["percentCoverage"].as_f64()? < 75.0
+            || row["period"]["interval"] != "01:00:00"
+        {
+            continue;
+        }
+        let end = DateTime::parse_from_rfc3339(row["period"]["datetimeTo"]["utc"].as_str()?)
+            .ok()?
+            .timestamp();
+        if end % 3600 != 0 || end > anchor || end < anchor - 11 * 3600 {
+            continue;
+        }
+        let amount = number(row, "value", 0.0, 2000.0).ok()?;
+        let age = ((anchor - end) / 3600) as i32;
+        if hours.insert(age, amount).is_some() {
+            return None;
+        }
+    }
+    if hours.keys().filter(|age| **age < 3).count() < 2 {
+        return None;
+    }
+    let high = hours.values().copied().fold(0.0, f64::max);
+    let low = hours.values().copied().fold(f64::INFINITY, f64::min);
+    let weight = if high == 0.0 {
+        1.0
+    } else {
+        (low / high).max(0.5)
+    };
+    let denominator: f64 = hours.keys().map(|age| weight.powi(*age)).sum();
+    let concentration = (hours
+        .iter()
+        .map(|(age, amount)| amount * weight.powi(*age))
+        .sum::<f64>()
+        / denominator
+        * 10.0)
+        .floor()
+        / 10.0;
+    let (lo, hi, ilo, ihi) = [
+        (0.0, 9.0, 0.0, 50.0),
+        (9.1, 35.4, 51.0, 100.0),
+        (35.5, 55.4, 101.0, 150.0),
+        (55.5, 125.4, 151.0, 200.0),
+        (125.5, 225.4, 201.0, 300.0),
+        (225.5, 325.4, 301.0, 500.0),
+    ]
+    .into_iter()
+    .find(|(_, hi, _, _)| concentration <= *hi)
+    .unwrap_or((225.5, 325.4, 301.0, 500.0));
+    let aqi = ((ihi - ilo) / (hi - lo) * (concentration - lo) + ilo).round();
+    Some(Signal {
+        status: "available", source: "openaq", kind: Some("calculated_index"),
+        valid_at: DateTime::from_timestamp(anchor - i64::from(*hours.keys().next()?) * 3600, 0),
+        message: "Perkiraan NowCast PM2.5 SUPRA menggunakan pengukuran per jam OpenAQ terdekat dan ambang US EPA. Ketentuan sumber dan atribusi stasiun berlaku. https://docs.openaq.org/ https://document.airnow.gov/technical-assistance-document-for-the-reporting-of-daily-air-quailty.pdf".into(),
+        data: Some(serde_json::json!({"aqi":aqi,"aqi_standard":"US EPA","aqi_method":"PM2.5 NowCast estimate",
+            "nowcast_pm25_ug_m3":concentration,"hours_available":hours.len()})),
+    })
 }
 
 fn parse_traffic(value: &Value) -> Result<Signal, &'static str> {
@@ -536,7 +765,7 @@ fn parse_traffic(value: &Value) -> Result<Signal, &'static str> {
         number(point, "longitude", -180.0, 180.0)?;
     }
     Ok(Signal { status: "available", source: "tomtom", kind: Some("provider_live_estimate"), valid_at: None,
-        message: "Traffic data © TomTom. Nearest returned road fragment, not a matched route or whole-area condition. Provider observation timestamp is unavailable; see retrieved_at.".into(),
+        message: "Data lalu lintas © TomTom. Mewakili ruas jalan terdekat, bukan seluruh rute atau wilayah. Waktu pengamatan penyedia tidak tersedia; gunakan waktu pengambilan data.".into(),
         data: Some(serde_json::json!({ "speed_kmh": speed, "free_flow_speed_kmh": free_flow,
             "travel_time_seconds": travel_time, "free_flow_time_seconds": free_time,
             "confidence": confidence, "road_closed": closure, "coordinates": geometry })) })
@@ -573,7 +802,17 @@ mod tests {
         json!({ "lokasi": { "adm4": "31.71.03.1001", "lat": -6.2, "lon": 106.8, "desa": "Test village" },
             "data": [{ "cuaca": [[{
                 "utc_datetime": (Utc::now() + chrono::Duration::hours(1)).format("%Y-%m-%d %H:%M:%S").to_string(),
-                "analysis_date": Utc::now().to_rfc3339(), "t": 29, "hu": 80, "weather_desc": "Berawan" }]] }] })
+                "analysis_date": Utc::now().to_rfc3339(), "t": 29, "hu": 80, "weather_desc": "Berawan", "tp": 0 }]] }] })
+    }
+
+    fn hourly_air(values: &[(i64, f64)]) -> Value {
+        let anchor = Utc::now().timestamp() / 3600 * 3600;
+        json!({"results": values.iter().map(|(age, amount)| json!({
+            "value":amount, "parameter":{"name":"pm25","units":"µg/m³"},
+            "period":{"datetimeTo":{"utc":DateTime::from_timestamp(anchor-age*3600,0).unwrap()},
+                      "interval":"01:00:00"},
+            "coverage":{"percentCoverage":100.0}, "flagInfo":{"hasFlags":false}
+        })).collect::<Vec<_>>()})
     }
 
     fn station() -> Value {
@@ -605,6 +844,10 @@ mod tests {
 
     async fn mock(weather_fails: bool) -> Mock {
         let router = Router::new()
+            .route("/met", get(|| async {
+                Json(json!({"valid_at":Utc::now().to_rfc3339(),"temperature_c":28.8,"precipitation_mm":0.9}))
+            }))
+            .route("/unauthorized", get(|| async { StatusCode::UNAUTHORIZED }))
             .route("/denied", get(|| async { StatusCode::FORBIDDEN }))
             .route("/limited", get(|| async { StatusCode::TOO_MANY_REQUESTS }))
             .route(
@@ -653,6 +896,11 @@ mod tests {
                     }))
                 }),
             )
+            .route("/aq/sensors/456/hours", get(|axum::extract::Query(q): axum::extract::Query<HashMap<String,String>>| async move {
+                assert!(q.contains_key("datetime_from"));
+                assert!(q.contains_key("datetime_to"));
+                Json(hourly_air(&[(0, 35.4), (1, 35.4), (2, 35.4)]))
+            }))
             .route(
                 "/aq/locations",
                 get(|headers: axum::http::HeaderMap| async move {
@@ -681,7 +929,9 @@ mod tests {
         let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
         let mut service = ConditionsService::from_env();
         service.open_meteo = format!("{base}/weather");
+        service.cams_key = None;
         service.cams = format!("{base}/cams");
+        service.met_worker = format!("{base}/denied");
         service.bmkg = format!("{base}/bmkg");
         service.openaq = format!("{base}/aq");
         service.tomtom = format!("{base}/traffic");
@@ -737,6 +987,7 @@ mod tests {
         assert_eq!(body["weather"]["kind"], "model_estimate");
         assert_eq!(body["air_quality"]["data"]["pm25_ug_m3"], 18.5);
         assert!(body["air_quality"]["data"].get("aqi").is_none());
+        assert_eq!(body["air_index"]["data"]["aqi"], 90.0);
         assert_eq!(body["traffic"]["data"]["speed_kmh"].as_f64(), Some(20.0));
         assert!(body["traffic"]["valid_at"].is_null());
         assert!(!body.to_string().contains("fake-openaq-key"));
@@ -745,16 +996,32 @@ mod tests {
 
     #[tokio::test]
     async fn weather_outage_falls_back_without_discarding_other_signals() {
-        let mock = mock(true).await;
+        let mut mock = mock(true).await;
         let mut q = query();
         let response = mock.service.lookup(&q).await;
         assert_eq!(response.weather.status, "unavailable");
         assert_eq!(response.air_quality.status, "available");
+        mock.service.met_worker = mock.service.met_worker.replace("/denied", "/met");
+        mock.service.open_meteo = mock.service.open_meteo.replace("/weather", "/limited");
+        let met = mock.service.lookup(&q).await.weather;
+        assert_eq!(met.source, "met_norway");
+        assert_eq!(met.data.unwrap()["precipitation_mm"], 0.9);
+        assert!(mock.service.meteo_retry_at.load(Ordering::Relaxed) > Utc::now().timestamp());
         q.adm4 = Some("31.71.03.1001".into());
         let response = mock.service.lookup(&q).await;
         assert_eq!(response.weather.source, "bmkg");
         assert_eq!(response.weather.kind, Some("provider_forecast"));
         assert!(response.weather.valid_at.unwrap() > Utc::now());
+        assert_eq!(response.weather.data.unwrap()["precipitation_mm"], 0.0);
+        for amount in [json!(2.5), Value::Null, json!(-1)] {
+            let mut payload = bmkg();
+            payload["data"][0]["cuaca"][0][0]["tp"] = amount.clone();
+            let rain = parse_bmkg(&payload, &q).unwrap().data.unwrap();
+            assert_eq!(
+                rain["precipitation_mm"].as_f64(),
+                amount.as_f64().filter(|v| *v >= 0.0)
+            );
+        }
     }
 
     #[tokio::test]
@@ -788,6 +1055,29 @@ mod tests {
             )
             .is_none()
         );
+        mock.service.cams = mock.service.cams.replace("/cams", "/limited");
+        mock.service.openaq_key = Some("fake-openaq-key".into());
+        let fallback = mock.service.lookup(&query()).await;
+        assert_eq!(fallback.air_quality.source, "openaq");
+        assert_eq!(
+            fallback.air_index.as_ref().unwrap().data.as_ref().unwrap()["aqi"],
+            100.0
+        );
+        assert!(nowcast_index(&hourly_air(&[(0, 10.0)]), Utc::now()).is_none());
+        assert!(nowcast_index(&hourly_air(&[(3, 10.0), (4, 10.0)]), Utc::now()).is_none());
+        for (pm, expected) in [
+            (0.0, 0.0),
+            (9.0, 50.0),
+            (9.1, 51.0),
+            (35.4, 100.0),
+            (55.4, 150.0),
+            (125.4, 200.0),
+            (225.4, 300.0),
+            (325.4, 500.0),
+        ] {
+            let index = nowcast_index(&hourly_air(&[(0, pm), (2, pm)]), Utc::now()).unwrap();
+            assert_eq!(index.data.unwrap()["aqi"], expected);
+        }
         let mut wrong_area = query();
         wrong_area.latitude = -6.6;
         assert!(parse_bmkg(&bmkg(), &wrong_area).is_err());
@@ -802,6 +1092,7 @@ mod tests {
             .trim_end_matches("/weather")
             .to_owned();
         for (path, expected) in [
+            ("unauthorized", "provider_invalid_credentials"),
             ("denied", "provider_access_denied"),
             ("limited", "provider_rate_limited"),
             ("malformed", "invalid_provider_response"),

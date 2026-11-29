@@ -1,12 +1,13 @@
 """Isolated news, forecast-input and cache unit tests; no provider calls."""
 import datetime as dt
+import json
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'ml'))
-from data import merge_history
+from data import history, merge_history
 from inference import Forecaster
 from model import INPUT_SIZE
 from news import parse_rss,classify_severity
@@ -48,6 +49,36 @@ class ForecastTests(unittest.TestCase):
         rows=merge_history({past:[29,0],future:[30,1]},{past:[20,70],future:[30,80]},NOW)
         self.assertEqual(len(rows),1)
         self.assertEqual(merge_history({past:[29,None]},{past:[20,70]},NOW),[])
+    def test_history_combines_live_input_adapters_without_a_cache_directory(self):
+        def fetch_fixture(url, **kwargs):
+            data = {'pm2_5': [20], 'us_aqi': [70]} if 'air-quality' in url else {
+                'temperature_2m': [29], 'precipitation': [0.2],
+            }
+            return json.dumps({'hourly': {'time': ['2026-11-16T03:00'], **data}})
+
+        with patch('data.fetch', side_effect=fetch_fixture):
+            rows = history(-6.2, 106.8, now=NOW)
+        self.assertEqual([row['values'] for row in rows], [[29, 0.2, 20, 70]])
+    def test_met_cache_reselects_the_valid_hour_without_refetching(self):
+        from io import BytesIO
+        import met_weather
+        anchor = NOW.replace(minute=0)
+        def step(hour):
+            return {'time': (anchor + dt.timedelta(hours=hour)).isoformat(),
+                    'data': {'instant': {'details': {'air_temperature': 28, 'wind_speed': 2}},
+                             'next_1_hours': {'details': {'precipitation_amount': hour},
+                                              'summary': {'symbol_code': 'rain'}}}}
+        response = BytesIO(json.dumps({'properties': {'meta': {'updated_at': anchor.isoformat()},
+                           'timeseries': [step(0), step(1)]}}).encode())
+        response.headers = {}
+        with patch.dict(met_weather._cache, clear=True), patch('met_weather.urlopen', return_value=response) as load:
+            for hour in [0, 1]:
+                result = met_weather.weather_at(-6.2297, 106.8295, NOW + dt.timedelta(hours=hour))
+                self.assertEqual(result['precipitation_mm'], hour)
+            self.assertEqual(load.call_count, 1)
+            with self.assertRaisesRegex(ValueError, 'No MET Norway forecast'):
+                met_weather.weather_at(-6.2297, 106.8295, NOW + dt.timedelta(hours=2))
+
     def test_chronological_splits_never_cross_target_boundaries(self):
         start=NOW-dt.timedelta(days=5)
         rows=[{'time':(start+dt.timedelta(hours=i)).isoformat(),'values':[i,0.2,20,70]} for i in range(120)]
@@ -62,12 +93,12 @@ class ForecastTests(unittest.TestCase):
     def test_cache_refreshes_at_hour_boundary(self):
         from serve import App
         app=App();calls=[]
-        app.model.forecast=lambda *a: calls.append(a) or {'test':len(calls)}
+        app.model.forecast=lambda *a: calls.append(a) or {'test':len(calls), 'hourly':[]}
         query={'latitude':['-6.2'],'longitude':['106.8']}
-        with patch('serve.time.time',return_value=3600):
+        with patch('serve.time.time',return_value=3600), patch('serve.forecast_symbols', return_value={}):
             app.get('/v1/forecast',query);app.get('/v1/forecast',query)
         self.assertEqual(len(calls),1)
-        with patch('serve.time.time',return_value=7200):app.get('/v1/forecast',query)
+        with patch('serve.time.time',return_value=7200), patch('serve.forecast_symbols', return_value={}):app.get('/v1/forecast',query)
         self.assertEqual(len(calls),2)
     def test_wrong_scope_stale_and_gaps_fail_closed(self):
         service=Forecaster(load_history=lambda *a,**kw:self.rows())

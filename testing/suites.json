@@ -20,6 +20,9 @@
       "handlers::users::avatar_tests::rejects_filename_only_signature_only_and_non_image_uploads",
       "intelligence::tests::rejects_stale_wrong_location_invalid_probability_and_unsupported_traffic",
       "mobility::tests::decodes_provider_geometry_and_rejects_broken_shapes",
+      "tests::resolve_port_defaults_when_unset_or_blank",
+      "tests::resolve_port_parses_explicit_value",
+      "tests::resolve_port_rejects_invalid_port",
       "transit::tests::nearby_bus_stops_do_not_hide_rail_candidates",
       "validation::tests::confirmed_trips_require_valid_complete_coordinates",
       "validation::tests::reject_invalid_route"

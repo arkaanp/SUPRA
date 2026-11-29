@@ -9,9 +9,9 @@ mod error;
 mod handlers;
 mod intelligence;
 mod mobility;
-mod transit;
 mod models;
 mod routes;
+mod transit;
 mod validation;
 
 use axum::Router;
@@ -56,6 +56,13 @@ async fn main() {
             tracing::info!("Database connection pool established");
             state
         }
+        Err(error) if command.is_none() && std::env::var("RENDER").as_deref() == Ok("true") => {
+            tracing::error!(
+                %error,
+                "Render could not connect to PostgreSQL. For Supabase, set DATABASE_URL to the Session pooler URI (IPv4, port 5432) from the Connect dialog."
+            );
+            std::process::exit(1);
+        }
         Err(primary_err) => {
             tracing::warn!(
                 error = %primary_err,
@@ -66,23 +73,6 @@ async fn main() {
     };
 
     if command.as_deref() == Some("migrate") {
-        if let Err(sqlx::migrate::MigrateError::VersionMismatch(version)) =
-            db::MIGRATOR.run(&state.pool).await
-        {
-            tracing::warn!(
-                version,
-                "Detected migration checksum mismatch (e.g. CRLF vs LF line endings); syncing _sqlx_migrations checksums"
-            );
-            for migration in db::MIGRATOR.iter() {
-                let _ = sqlx::query(
-                    "UPDATE _sqlx_migrations SET checksum = $1 WHERE version = $2",
-                )
-                .bind(migration.checksum.as_ref())
-                .bind(migration.version)
-                .execute(&state.pool)
-                .await;
-            }
-        }
         db::MIGRATOR
             .run(&state.pool)
             .await
@@ -100,8 +90,16 @@ async fn main() {
     alerts::start(state.clone(), conditions);
     let app: Router = create_router(state, verifier).layer(CorsLayer::permissive());
 
-    let port = resolve_port(std::env::var("PORT").ok().as_deref());
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let addr = match std::env::var("BIND_ADDR") {
+        Ok(address) => address
+            .parse()
+            .expect("BIND_ADDR must be an IP address and port"),
+        Err(std::env::VarError::NotPresent) => {
+            let port = resolve_port(std::env::var("PORT").ok().as_deref());
+            SocketAddr::from(([0, 0, 0, 0], port))
+        }
+        Err(error) => panic!("Invalid BIND_ADDR: {error}"),
+    };
     tracing::info!("Supra backend listening on http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr)

@@ -1,6 +1,10 @@
+import '../utils/display_text.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../widgets/source_info_button.dart';
 
 import '../config/map_config.dart';
 import '../models/current_conditions.dart';
@@ -15,6 +19,7 @@ import '../models/commute.dart';
 import '../services/conditions_repository.dart';
 import '../services/geocoding_service.dart';
 import '../services/routing_service.dart';
+import '../services/backend_api.dart';
 import '../services/ai_assistant_service.dart';
 import '../services/supra_api_service.dart';
 import '../services/transit_network.dart';
@@ -22,6 +27,7 @@ import '../services/commute_recommendations.dart';
 import 'commutes_screen.dart';
 import '../theme/app_theme.dart';
 import '../widgets/interactive_location_map.dart';
+import '../widgets/current_location_button.dart';
 import '../widgets/transit_journey_details.dart';
 
 class NearbySnapOption {
@@ -37,12 +43,11 @@ class NearbySnapOption {
 
 /// Driving-route planner with explicit place selection and provider provenance.
 /// Features:
-/// - Persistent top map (at least half screen, always movable/zoomable even when read-only).
-/// - Location input sheet with swipeable top grey bar to expand to full screen.
+/// - Map and planner share a single vertical scroll surface.
 /// - Clicking a name input opens the map view with search automatically focused in typing mode.
 /// - Predictive search autocomplete matching specific venues (e.g., McDonald's, Cibinong, malls).
-/// - Vertical "Nearest Locations:" list scrolling top to bottom.
-/// - Explicit "Show Route" button to confirm both locations before route and modes are rendered.
+/// - Vertical "Lokasi terdekat:" list scrolling top to bottom.
+/// - Explicit "Tampilkan rute" button to confirm both locations before route and modes are rendered.
 /// - Only configured routing modes are offered; no synthetic offline routes.
 class TripScreen extends StatefulWidget {
   const TripScreen({
@@ -81,13 +86,14 @@ class TripScreenState extends State<TripScreen> {
   LatLng? _destCoord;
 
   // Bottom box full-screen expansion state (triggered only by swiping grey bar up)
-  bool _isSheetExpanded = false;
+  final _pageScroll = ScrollController();
 
   // Picking mode state ("Pilih Lewat Peta" with live search & teleport)
   bool _isPickingOnMap = false;
   bool _isPickingStart = false;
   LatLng? _tempTappedPoint;
-  String _tempTappedName = 'Tap on map or type above to place pin';
+  String _tempTappedName =
+      'Ketuk peta atau ketik di atas untuk menentukan titik';
   List<NearbySnapOption> _nearestSnapOptions = [];
   List<GeocodedPlace> _mapSearchResults = [];
   Timer? _searchDebounce;
@@ -159,9 +165,9 @@ class TripScreenState extends State<TripScreen> {
       if (mounted && generation == _mlGeneration) {
         setState(() => _mlForecast = result);
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted && generation == _mlGeneration) {
-        setState(() => _mlError = 'ML forecast unavailable');
+        setState(() => _mlError = ForecastRepository.failureMessage(error));
       }
     } finally {
       if (mounted && generation == _mlGeneration) {
@@ -180,8 +186,8 @@ class TripScreenState extends State<TripScreen> {
     super.initState();
     _geocoder = widget.geocodingService ?? GeocodingService();
     _routingService = widget.routingService ?? RoutingService();
-    _start.text = 'Monas (Central Jakarta)';
-    if (!MapConfig.isTestEnvironment) {
+    _start.text = 'Monas (Jakarta Pusat)';
+    if (widget.routingService != null || !MapConfig.isTestEnvironment) {
       _originConditions = ConditionsRepository.staleFallbackSnapshot(
         _defaultCurrentLocation,
         DateTime.now(),
@@ -195,12 +201,12 @@ class TripScreenState extends State<TripScreen> {
   Future<void> _refreshOriginConditions(LatLng point) async {
     if (_showMlPredictions) unawaited(_refreshMlForecast(point));
     try {
-      final cond = await ConditionsRepository.instance.at(point);
-      if (mounted) {
+      final cond = await _routingService.conditions.at(point);
+      if (mounted && _startCoord == point) {
         setState(() => _originConditions = cond);
       }
     } catch (_) {
-      if (mounted && !MapConfig.isTestEnvironment) {
+      if (mounted && _startCoord == point && !MapConfig.isTestEnvironment) {
         setState(
           () => _originConditions = ConditionsRepository.staleFallbackSnapshot(
             point,
@@ -241,7 +247,7 @@ class TripScreenState extends State<TripScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'This planned trip has no confirmed coordinates. Select both locations first.',
+            'Koordinat perjalanan ini belum dikonfirmasi. Pilih lokasi awal dan tujuan terlebih dahulu.',
           ),
         ),
       );
@@ -261,6 +267,7 @@ class TripScreenState extends State<TripScreen> {
     _topNotificationTimer?.cancel();
     _searchDebounce?.cancel();
     _searchGeneration++;
+    _pageScroll.dispose();
     _start.dispose();
     _destination.dispose();
     _mapSearchController.dispose();
@@ -312,7 +319,7 @@ class TripScreenState extends State<TripScreen> {
         final distMeters = (closest.distanceKm * 1000).round();
         _tempTappedName = distMeters < 50
             ? closest.name
-            : '${closest.name} (~$distMeters m away)';
+            : '${closest.name} (~$distMeters m dari titik)';
       }
     });
   }
@@ -352,11 +359,11 @@ class TripScreenState extends State<TripScreen> {
       _tempTappedPoint = initial;
       _mapSearchController.text = initialName;
       _mapSearchResults = [];
-      _isSheetExpanded = false;
       _selectedRoute = null;
       _calculatedRoutes = [];
       _updateSnapOptions(initial, customName: initialName);
     });
+    if (_pageScroll.hasClients) _pageScroll.jumpTo(0);
     _mapKey.currentState?.animateToLocation(initial);
     if (focusSearch) {
       Future.delayed(const Duration(milliseconds: 150), () {
@@ -398,6 +405,7 @@ class TripScreenState extends State<TripScreen> {
       _calculatedRoutes = [];
       _isTrackingActive = false;
     });
+    if (_pageScroll.hasClients) _pageScroll.jumpTo(0);
     _mapKey.currentState?.animateToLocation(place.point);
   }
 
@@ -415,15 +423,15 @@ class TripScreenState extends State<TripScreen> {
         SnackBar(
           content: Text(
             results.isEmpty
-                ? 'No matching places. Try a fuller address or choose on the map.'
-                : 'Select a search result to confirm its location.',
+                ? 'Tempat tidak ditemukan. Coba alamat yang lebih lengkap atau pilih di peta.'
+                : 'Pilih hasil pencarian untuk mengonfirmasi lokasi.',
           ),
         ),
       );
     } catch (error) {
       if (mounted && generation == _searchGeneration) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$error')));
+            .showSnackBar(SnackBar(content: Text(displayError(error))));
       }
     }
   }
@@ -445,20 +453,27 @@ class TripScreenState extends State<TripScreen> {
   }
 
   void _confirmPickedLocation() {
-    if (_tempTappedPoint == null) return;
+    final point = _tempTappedPoint;
+    if (point == null) return;
+    final originChanged = _isPickingStart && _startCoord != point;
     final resolved = _tempTappedName.split(' (~').first;
     setState(() {
       if (_isPickingStart) {
-        _startCoord = _tempTappedPoint!;
+        _startCoord = point;
         _start.text = resolved;
+        if (originChanged) _originConditions = null;
       } else {
-        _destCoord = _tempTappedPoint!;
+        _destCoord = point;
         _destination.text = resolved;
       }
       _isPickingOnMap = false;
       _mapSearchResults = [];
       // Do not auto-calculate route here so user can freely adjust both locations
     });
+    if (_pageScroll.hasClients) _pageScroll.jumpTo(0);
+    if (originChanged && !MapConfig.isTestEnvironment) {
+      unawaited(_refreshOriginConditions(point));
+    }
   }
 
   void _selectDestination(String name, LatLng point) {
@@ -476,9 +491,13 @@ class TripScreenState extends State<TripScreen> {
       if (!mounted) return;
       final matches = places.where((p) => p.kind == kind);
       if (matches.isEmpty) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Save a $kind location first.')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Simpan lokasi ${placeKindLabel(kind)} terlebih dahulu.',
+            ),
+          ),
+        );
         await _openCommutes();
         return;
       }
@@ -486,7 +505,7 @@ class TripScreenState extends State<TripScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
+            .showSnackBar(SnackBar(content: Text(displayError(e))));
       }
     }
   }
@@ -592,7 +611,7 @@ class TripScreenState extends State<TripScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Current frequency: ${trip.frequency} trips recorded',
+                    'Frekuensi saat ini: ${trip.frequency} perjalanan tercatat',
                     style: const TextStyle(
                       fontSize: 12,
                       color: SupraTheme.textSecondary,
@@ -609,14 +628,14 @@ class TripScreenState extends State<TripScreen> {
                       ),
                     ),
                     title: const Text(
-                      'Reduce frequency (-1)',
+                      'Kurangi frekuensi (-1)',
                       style: TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 13,
                       ),
                     ),
                     subtitle: Text(
-                      'Decrease count from ${trip.frequency}x to ${trip.frequency - 1}x',
+                      'Kurangi jumlah dari ${trip.frequency}x menjadi ${trip.frequency - 1}x',
                       style: const TextStyle(
                         fontSize: 11,
                         color: SupraTheme.textSecondary,
@@ -631,7 +650,7 @@ class TripScreenState extends State<TripScreen> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
-                            'Reduced frequency for "${trip.destination}" to ${trip.frequency - 1}x',
+                            'Frekuensi perjalanan untuk "${trip.destination}" menjadi ${trip.frequency - 1}x',
                           ),
                           duration: const Duration(seconds: 2),
                         ),
@@ -649,7 +668,7 @@ class TripScreenState extends State<TripScreen> {
                       ),
                     ),
                     title: const Text(
-                      'Delete trip completely',
+                      'Hapus perjalanan',
                       style: TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 13,
@@ -657,7 +676,7 @@ class TripScreenState extends State<TripScreen> {
                       ),
                     ),
                     subtitle: const Text(
-                      'Remove this route entirely from Trip History',
+                      'Hapus rute ini dari riwayat perjalanan',
                       style: TextStyle(
                         fontSize: 11,
                         color: SupraTheme.textSecondary,
@@ -670,7 +689,7 @@ class TripScreenState extends State<TripScreen> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
-                            'Deleted "${trip.destination}" from history',
+                            'Perjalanan ke "${trip.destination}" dihapus dari riwayat',
                           ),
                           duration: const Duration(seconds: 3),
                         ),
@@ -699,7 +718,9 @@ class TripScreenState extends State<TripScreen> {
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not delete trip: $error')),
+          SnackBar(
+            content: Text('Perjalanan gagal dihapus: ${displayError(error)}'),
+          ),
         );
       }
       return false;
@@ -709,12 +730,12 @@ class TripScreenState extends State<TripScreen> {
   }
 
   /// Calculates and confirms the route between Start and Destination.
-  /// Only called when the user explicitly clicks "Show Route".
+  /// Only called when the user explicitly clicks "Tampilkan rute".
   Future<void> _fetchRoutes() async {
     if (_destCoord == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Please select a destination first'),
+          content: Text('Pilih tujuan terlebih dahulu'),
           duration: Duration(seconds: 2),
         ),
       );
@@ -757,13 +778,14 @@ class TripScreenState extends State<TripScreen> {
           _loadingRoutes = false;
         });
 
+        if (_pageScroll.hasClients) _pageScroll.jumpTo(0);
         // When show route is finished, center and zoom in/out the view such that it shows the whole route
         final points = _selectedRoute?.waypoints ?? [_startCoord, _destCoord!];
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _mapKey.currentState?.fitToRoute(points);
         });
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted && generation == _routeGeneration) {
         setState(() {
           _loadingRoutes = false;
@@ -771,9 +793,13 @@ class TripScreenState extends State<TripScreen> {
           _selectedRoute = previous.isEmpty ? null : previous.first;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'Route unavailable. Check your connection/provider configuration. Transit requires an active service within walking distance. No estimated route has been substituted.',
+              _requestedMode == TransportMode.publicTransit
+                  ? error is ApiException && error.status == 404
+                        ? 'Tidak ada jadwal transportasi umum ke tujuan ini dalam 6 jam ke depan. Periksa jam layanan dan stasiun terdekat.'
+                        : 'Pencarian transportasi umum gagal. Layanan mungkin sedang memulai atau penyedia jadwal tidak tersedia. Coba lagi.'
+                  : 'Rute tidak tersedia. Periksa koneksi dan coba lagi.',
             ),
           ),
         );
@@ -865,7 +891,7 @@ class TripScreenState extends State<TripScreen> {
       if (mounted) {
         _showTopNotification(
           message:
-              'Trip saved: $startName → $destName. Route preview active (not live GPS navigation).',
+              'Perjalanan tersimpan: $startName → $destName. Pratinjau rute aktif (bukan navigasi GPS langsung).',
           icon: Icons.navigation_rounded,
           color: SupraTheme.brand,
         );
@@ -873,7 +899,7 @@ class TripScreenState extends State<TripScreen> {
     } catch (e) {
       if (mounted) {
         _showTopNotification(
-          message: 'Trip could not be saved: $e',
+          message: 'Perjalanan gagal disimpan: ${displayError(e)}',
           icon: Icons.error_outline,
           color: const Color(0xFFEF4444),
         );
@@ -906,7 +932,7 @@ class TripScreenState extends State<TripScreen> {
               SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Close Route Preview?',
+                  'Tutup pratinjau rute?',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
@@ -917,7 +943,7 @@ class TripScreenState extends State<TripScreen> {
             ],
           ),
           content: Text(
-            'Close this route preview to ${_destination.text}? Your confirmed trip remains in history. Live GPS navigation is not connected.',
+            'Tutup pratinjau rute ke ${_destination.text}? Perjalanan yang dikonfirmasi tetap tersimpan di riwayat. Navigasi GPS langsung belum tersedia.',
             style: const TextStyle(
               fontSize: 13,
               color: SupraTheme.textSecondary,
@@ -938,7 +964,7 @@ class TripScreenState extends State<TripScreen> {
               ),
               onPressed: () => Navigator.of(dialogContext).pop(false),
               child: const Text(
-                'Keep Preview',
+                'Lanjutkan pratinjau',
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
                   color: SupraTheme.textSecondary,
@@ -962,7 +988,7 @@ class TripScreenState extends State<TripScreen> {
               ),
               onPressed: () => Navigator.of(dialogContext).pop(true),
               child: const Text(
-                'Close Preview',
+                'Tutup pratinjau',
                 style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
               ),
             ),
@@ -983,7 +1009,9 @@ class TripScreenState extends State<TripScreen> {
         await SupraService.instance.finishTrip(_activeTripId!);
       } catch (e) {
         if (mounted) {
-          _showTopNotification(message: 'Could not finish trip alerts: $e');
+          _showTopNotification(
+            message: 'Peringatan perjalanan gagal diakhiri: ${displayError(e)}',
+          );
         }
         return;
       }
@@ -1000,7 +1028,7 @@ class TripScreenState extends State<TripScreen> {
       _mapKey.currentState?.fitToRoute(routeWaypoints);
     });
     _showTopNotification(
-      message: 'Route preview closed',
+      message: 'Pratinjau rute ditutup',
       icon: Icons.info_outline,
       color: const Color(0xFF475569),
     );
@@ -1067,393 +1095,376 @@ class TripScreenState extends State<TripScreen> {
   Widget build(BuildContext context) {
     final sortedTrips = TripHistoryStore.instance.getSortedTrips(_historySort);
 
-    // Flex layout: Map occupies at least half of the screen unless the user swipes
-    // the grey bar area to expand the bottom box to full screen.
-    final int mapFlex;
-    final int sheetFlex;
-    if (_isSheetExpanded) {
-      mapFlex = 0;
-      sheetFlex = 100;
-    } else {
-      mapFlex = 42;
-      sheetFlex = 58;
-    }
-
     return Scaffold(
-      backgroundColor: const Color(0xFFF1F5F9),
+      backgroundColor: Colors.white,
       body: SafeArea(
-        child: Stack(
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // =================================================================
-                // 1. TOP MAP (Always movable/zoomable even when read-only)
-                // =================================================================
-                if (!_isSheetExpanded)
-                  Expanded(
-                    flex: mapFlex,
-                    child: Stack(
-                      children: [
-                        InteractiveLocationMap(
-                          key: _mapKey,
-                          height: double.infinity,
-                          borderRadius: BorderRadius.zero,
-                          selectedLocation: _isPickingOnMap
-                              ? _tempTappedPoint
-                              : (_destCoord ?? _startCoord),
-                          secondaryLocation: _isPickingOnMap
-                              ? null
-                              : (_destCoord != null ? _startCoord : null),
-                          selectedLabel: _isPickingOnMap
-                              ? (_isPickingStart ? 'S' : 'D')
-                              : (_destCoord != null ? 'D' : 'S'),
-                          secondaryLabel: _isPickingOnMap ? null : 'S',
-                          routeWaypoints: _selectedRoute?.waypoints,
-                          routeStartName: _start.text,
-                          routeDestinationName: _destination.text,
-                          onEnvironmentalSamplesChanged: (samples) {
-                            if (mounted) {
-                              setState(() => _routeSamples = samples);
-                            }
-                          },
-                          routeColor: _selectedRoute != null
-                              ? _getRouteColor(_selectedRoute!.mode)
-                              : null,
-                          isInteractive: _isPickingOnMap,
-                          showFooter: false,
-                          onLocationChanged: (tapCoord) {
-                            if (_isPickingOnMap) {
-                              _onMapTapped(tapCoord);
-                            }
-                          },
-                        ),
+        child: LayoutBuilder(
+          builder: (context, viewport) => Stack(
+            children: [
+              SingleChildScrollView(
+                key: const ValueKey('trip-page-scroll'),
+                controller: _pageScroll,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(
+                      height: (viewport.maxHeight * 0.42).clamp(220.0, 400.0),
+                      child: Stack(
+                        children: [
+                          InteractiveLocationMap(
+                            key: _mapKey,
+                            height: double.infinity,
+                            borderRadius: BorderRadius.zero,
+                            selectedLocation: _isPickingOnMap
+                                ? _tempTappedPoint
+                                : (_destCoord ?? _startCoord),
+                            secondaryLocation: _isPickingOnMap
+                                ? null
+                                : (_destCoord != null ? _startCoord : null),
+                            selectedLabel: _isPickingOnMap
+                                ? (_isPickingStart ? 'S' : 'D')
+                                : (_destCoord != null ? 'D' : 'S'),
+                            secondaryLabel: _isPickingOnMap ? null : 'S',
+                            routeWaypoints: _selectedRoute?.waypoints,
+                            routeStartName: _start.text,
+                            routeDestinationName: _destination.text,
+                            onEnvironmentalSamplesChanged: (samples) {
+                              if (mounted) {
+                                setState(() => _routeSamples = samples);
+                              }
+                            },
+                            routeColor: _selectedRoute != null
+                                ? _getRouteColor(_selectedRoute!.mode)
+                                : null,
+                            isInteractive: _isPickingOnMap,
+                            showFooter: false,
+                            onLocationChanged: (tapCoord) {
+                              if (_isPickingOnMap) {
+                                _onMapTapped(tapCoord);
+                              }
+                            },
+                          ),
 
-                        // Map-Picking Top Search & Teleport Bar (positioned below top layer controls)
-                        if (_isPickingOnMap)
-                          Positioned(
-                            top: 42,
-                            left: 10,
-                            right: 10,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(14),
-                                    boxShadow: const [
-                                      BoxShadow(
-                                        color: Color(0x2E000000),
-                                        blurRadius: 8,
-                                        offset: Offset(0, 2),
-                                      ),
-                                    ],
-                                    border: Border.all(
-                                      color: const Color(0xFFE2E8F0),
+                          // Map-Picking Top Search & Teleport Bar (positioned below top layer controls)
+                          if (_isPickingOnMap)
+                            Positioned(
+                              top: 42,
+                              left: 10,
+                              right: 10,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
                                     ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      IconButton(
-                                        icon: const Icon(
-                                          Icons.arrow_back,
-                                          color: SupraTheme.onSurface,
-                                          size: 20,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(14),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Color(0x2E000000),
+                                          blurRadius: 8,
+                                          offset: Offset(0, 2),
                                         ),
-                                        tooltip: 'Back',
-                                        onPressed: () => setState(
-                                          () => _isPickingOnMap = false,
-                                        ),
-                                        visualDensity: VisualDensity.compact,
+                                      ],
+                                      border: Border.all(
+                                        color: const Color(0xFFE2E8F0),
                                       ),
-                                      const SizedBox(width: 4),
-                                      Expanded(
-                                        child: TextField(
-                                          controller: _mapSearchController,
-                                          focusNode: _mapSearchFocusNode,
-                                          style: const TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                          decoration: InputDecoration(
-                                            hintText: _isPickingStart
-                                                ? 'Search start (Enter to search online)'
-                                                : 'Search destination (Enter to search online)',
-                                            border: InputBorder.none,
-                                            isDense: true,
-                                            contentPadding:
-                                                const EdgeInsets.symmetric(
-                                                  vertical: 8,
-                                                ),
-                                          ),
-                                          onChanged: _onMapSearchChanged,
-                                          onSubmitted: (val) =>
-                                              _chooseTypedPlaceAndConfirm(val),
-                                        ),
-                                      ),
-                                      if (_mapSearchController.text.isNotEmpty)
+                                    ),
+                                    child: Row(
+                                      children: [
                                         IconButton(
                                           icon: const Icon(
-                                            Icons.close,
-                                            size: 16,
-                                            color: SupraTheme.textSecondary,
-                                          ),
-                                          onPressed: () {
-                                            _mapSearchController.clear();
-                                            _onMapSearchChanged('');
-                                          },
-                                          visualDensity: VisualDensity.compact,
-                                        )
-                                      else
-                                        const Padding(
-                                          padding: EdgeInsets.only(right: 6),
-                                          child: Icon(
-                                            Icons.search,
+                                            Icons.arrow_back,
+                                            color: SupraTheme.onSurface,
                                             size: 20,
-                                            color: SupraTheme.brand,
+                                          ),
+                                          tooltip: 'Kembali',
+                                          onPressed: () => setState(
+                                            () => _isPickingOnMap = false,
+                                          ),
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Expanded(
+                                          child: TextField(
+                                            controller: _mapSearchController,
+                                            focusNode: _mapSearchFocusNode,
+                                            style: const TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                            decoration: InputDecoration(
+                                              hintText: _isPickingStart
+                                                  ? 'Cari lokasi awal (Enter untuk pencarian daring)'
+                                                  : 'Cari tujuan (Enter untuk pencarian daring)',
+                                              border: InputBorder.none,
+                                              isDense: true,
+                                              contentPadding:
+                                                  const EdgeInsets.symmetric(
+                                                    vertical: 8,
+                                                  ),
+                                            ),
+                                            onChanged: _onMapSearchChanged,
+                                            onSubmitted: (val) =>
+                                                _chooseTypedPlaceAndConfirm(
+                                                  val,
+                                                ),
                                           ),
                                         ),
-                                    ],
-                                  ),
-                                ),
-
-                                // Live Autocomplete Suggestions dropdown on Map
-                                if (_mapSearchResults.isNotEmpty)
-                                  Container(
-                                    margin: const EdgeInsets.only(top: 6),
-                                    constraints: const BoxConstraints(
-                                      maxHeight: 180,
+                                        if (_mapSearchController
+                                            .text
+                                            .isNotEmpty)
+                                          IconButton(
+                                            icon: const Icon(
+                                              Icons.close,
+                                              size: 16,
+                                              color: SupraTheme.textSecondary,
+                                            ),
+                                            onPressed: () {
+                                              _mapSearchController.clear();
+                                              _onMapSearchChanged('');
+                                            },
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                          )
+                                        else
+                                          const Padding(
+                                            padding: EdgeInsets.only(right: 6),
+                                            child: Icon(
+                                              Icons.search,
+                                              size: 20,
+                                              color: SupraTheme.brand,
+                                            ),
+                                          ),
+                                      ],
                                     ),
+                                  ),
+
+                                  Align(
+                                    alignment: Alignment.centerLeft,
                                     child: Material(
                                       color: Colors.white,
-                                      borderRadius: BorderRadius.circular(12),
-                                      elevation: 6,
-                                      shadowColor: const Color(0x33000000),
-                                      child: ListView.separated(
-                                        shrinkWrap: true,
-                                        padding: EdgeInsets.zero,
-                                        itemCount: _mapSearchResults.length,
-                                        separatorBuilder: (context, _) =>
-                                            const Divider(height: 1),
-                                        itemBuilder: (context, i) {
-                                          final place = _mapSearchResults[i];
-                                          return ListTile(
-                                            dense: true,
-                                            leading: const Icon(
-                                              Icons.location_on,
-                                              color: SupraTheme.brand,
-                                              size: 18,
-                                            ),
-                                            title: Text(
-                                              place.name,
-                                              style: const TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                            ),
-                                            subtitle: Text(
-                                              place.displayName,
-                                              style: const TextStyle(
-                                                fontSize: 10,
-                                                color: SupraTheme.textSecondary,
-                                              ),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                            onTap: () {
-                                              _choosePlaceAndConfirm(place);
-                                            },
+                                      borderRadius: BorderRadius.circular(20),
+                                      child: CurrentLocationButton(
+                                        onSelected: (point) {
+                                          _mapSearchFocusNode.unfocus();
+                                          _teleportToPoint(
+                                            point,
+                                            'Lokasi saat ini',
                                           );
                                         },
                                       ),
                                     ),
                                   ),
-                              ],
-                            ),
-                          ),
 
-                        // Environmental Status Header Badge (Traffic, Weather, PM2.5) positioned cleanly below top layer bar
-                        if (!_isPickingOnMap &&
-                            (_selectedRoute != null ||
-                                _originConditions != null))
-                          Positioned(
-                            top: 42,
-                            left: 10,
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth:
-                                    MediaQuery.of(context).size.width - 70,
-                              ),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.95),
-                                  borderRadius: BorderRadius.circular(20),
-                                  boxShadow: const [
-                                    BoxShadow(
-                                      color: Color(0x14000000),
-                                      blurRadius: 4,
-                                      offset: Offset(0, 2),
-                                    ),
-                                  ],
-                                  border: Border.all(
-                                    color: const Color(0xFFE2E8F0),
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      _showMlPredictions
-                                          ? Icons.psychology_rounded
-                                          : Icons.sensors_rounded,
-                                      size: 13,
-                                      color: SupraTheme.brand,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Flexible(
-                                      child: Text(
-                                        _buildMapConditionsBadgeText(),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: SupraTheme.onSurface,
+                                  // Live Autocomplete Suggestions dropdown on Map
+                                  if (_mapSearchResults.isNotEmpty)
+                                    Container(
+                                      margin: const EdgeInsets.only(top: 6),
+                                      constraints: const BoxConstraints(
+                                        maxHeight: 180,
+                                      ),
+                                      child: Material(
+                                        color: Colors.white,
+                                        borderRadius: BorderRadius.circular(12),
+                                        elevation: 6,
+                                        shadowColor: const Color(0x33000000),
+                                        child: ListView.separated(
+                                          shrinkWrap: true,
+                                          padding: EdgeInsets.zero,
+                                          itemCount: _mapSearchResults.length,
+                                          separatorBuilder: (context, _) =>
+                                              const Divider(height: 1),
+                                          itemBuilder: (context, i) {
+                                            final place = _mapSearchResults[i];
+                                            return ListTile(
+                                              dense: true,
+                                              leading: const Icon(
+                                                Icons.location_on,
+                                                color: SupraTheme.brand,
+                                                size: 18,
+                                              ),
+                                              title: Text(
+                                                place.name,
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              subtitle: Text(
+                                                place.displayName,
+                                                style: const TextStyle(
+                                                  fontSize: 10,
+                                                  color:
+                                                      SupraTheme.textSecondary,
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                              onTap: () {
+                                                _choosePlaceAndConfirm(place);
+                                              },
+                                            );
+                                          },
                                         ),
                                       ),
                                     ),
-                                  ],
+                                ],
+                              ),
+                            ),
+
+                          if (!_isPickingOnMap)
+                            Positioned(
+                              top: 42,
+                              left: 10,
+                              child: FilledButton.tonalIcon(
+                                onPressed: _showMapConditions,
+                                icon: const Icon(
+                                  Icons.sensors_rounded,
+                                  size: 16,
+                                ),
+                                label: const Text('Kondisi lokasi awal'),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: SupraTheme.onSurface,
+                                  visualDensity: VisualDensity.compact,
                                 ),
                               ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-
-                // =================================================================
-                // 2. BOTTOM SHEET (Trip planner & Environmental Route selector)
-                // =================================================================
-                Expanded(
-                  flex: sheetFlex,
-                  child: Material(
-                    color: Colors.white,
-                    borderRadius: _isSheetExpanded
-                        ? BorderRadius.zero
-                        : const BorderRadius.vertical(top: Radius.circular(22)),
-                    elevation: 6,
-                    shadowColor: const Color(0x33000000),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // Top Grey Area Swipe Handle Bar
-                        _buildSwipeableGreyBar(),
-
-                        // Sheet Body
-                        Expanded(child: _buildBottomSheetContent(sortedTrips)),
-                      ],
-                    ),
-                  ),
+                    const SizedBox(height: 12),
+                    _buildBottomSheetContent(sortedTrips),
+                  ],
                 ),
-              ],
-            ),
-            // Floating top notification popup (does not block the bottom)
-            _buildTopNotificationPopup(),
-          ],
+              ),
+              _buildTopNotificationPopup(),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  /// Builds the top grey bar handle that only allows expanding to full screen
-  /// when explicitly swiped up, or collapsing when swiped down.
-  Widget _buildSwipeableGreyBar() {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onVerticalDragUpdate: (details) {
-        if (details.primaryDelta != null) {
-          if (details.primaryDelta! < -8 && !_isSheetExpanded) {
-            setState(() => _isSheetExpanded = true);
-          } else if (details.primaryDelta! > 8 && _isSheetExpanded) {
-            setState(() => _isSheetExpanded = false);
-          }
-        }
-      },
-      onVerticalDragEnd: (details) {
-        if (details.primaryVelocity != null) {
-          if (details.primaryVelocity! < -100 && !_isSheetExpanded) {
-            setState(() => _isSheetExpanded = true);
-          } else if (details.primaryVelocity! > 100 && _isSheetExpanded) {
-            setState(() => _isSheetExpanded = false);
-          }
-        }
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        color: Colors.transparent,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+  void _showMapConditions() {
+    final now = DateTime.now();
+    final conditions = (_selectedRoute?.conditions ?? _originConditions)
+        ?.agedAt(now);
+    final weather = conditions?.weather;
+    final speed = conditions?.traffic.number('speed_kmh');
+    final aqi = conditions?.aqiSignal.usAqi?.round();
+    final pm25 =
+        _selectedRoute?.pm25UgM3 ?? conditions?.airQuality.number('pm25_ug_m3');
+    final rain =
+        _selectedRoute?.rainfallMm ?? weather?.number('precipitation_mm');
+    final rainLabel = weather?.kind == 'provider_forecast'
+        ? 'Prakiraan hujan'
+        : 'Hujan';
+    final rainValue = rain == null
+        ? (weather?.data?['description'] ?? 'tidak tersedia')
+        : '${rain.toStringAsFixed(1)} mm';
+    final hour = _showMlPredictions ? _mlForecast?.nextAt(now) : null;
+    final readings = <(String, bool)>[
+      if (_showMlPredictions)
+        (
+          hour != null
+              ? 'Prakiraan ML · ${formatWib(hour.targetTime)}'
+              : _loadingMl
+              ? 'Memuat prakiraan…'
+              : _mlError ?? 'Prakiraan ML kedaluwarsa',
+          false,
+        ),
+      if (hour != null) ...[
+        if (hour.displayAqi != null)
+          (
+            'AQI ${hour.displayAqi!.round()}${hour.providerAqi != null
+                ? ' prakiraan'
+                : hour.estimatedAqi != null
+                ? ' perkiraan ML'
+                : ''}',
+            false,
+          ),
+        (
+          'Hujan ${hour.precipitationMm.toStringAsFixed(1)} mm (${(hour.rainProbability * 100).round()}%)',
+          false,
+        ),
+        ('Suhu ${hour.temperatureC.round()}°C', false),
+      ] else ...[
+        if (aqi != null) ('AQI $aqi', conditions?.aqiSignal.isStale == true),
+        if (pm25 != null)
+          (
+            'PM2.5 ${pm25.toStringAsFixed(1)} µg/m³',
+            conditions?.airQuality.isStale == true,
+          ),
+        ('$rainLabel $rainValue', weather?.isStale == true),
+      ],
+      (
+        speed == null
+            ? 'Lalu lintas: ${conditions?.traffic.unavailableLabel.toLowerCase() ?? 'tidak tersedia'}'
+            : 'Lalu lintas ${speed.round()} km/h',
+        speed != null && conditions?.traffic.isStale == true,
+      ),
+    ];
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Kondisi lokasi awal'),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 44,
-              height: 5,
-              decoration: BoxDecoration(
-                color: const Color(0xFFCBD5E1),
-                borderRadius: BorderRadius.circular(3),
+            for (final reading in readings)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _readingText([reading], const TextStyle(fontSize: 14)),
               ),
-            ),
-            if (_isSheetExpanded) ...[
-              const SizedBox(width: 8),
-              InkWell(
-                onTap: () => setState(() => _isSheetExpanded = false),
-                child: const Icon(
-                  Icons.keyboard_arrow_down,
-                  size: 18,
-                  color: SupraTheme.textSecondary,
+          ],
+        ),
+        actions: [
+          SourceInfoButton(
+            title: 'Sumber kondisi perjalanan',
+            details: [
+              if (_showMlPredictions && _mlForecast != null)
+                '${_mlForecast!.modelId} · PyTorch\n${_mlForecast!.attribution}',
+              conditions?.sourceDetails ?? 'Data sumber belum tersedia.',
+            ].join('\n\n'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Tutup'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _readingText(List<(String, bool)> readings, TextStyle style) =>
+      Text.rich(
+        TextSpan(
+          style: style,
+          children: [
+            for (final (index, reading) in readings.indexed) ...[
+              if (index > 0) const TextSpan(text: ' · '),
+              TextSpan(text: reading.$1),
+              if (reading.$2)
+                TextSpan(
+                  text: ' · data lama',
+                  style: TextStyle(
+                    color: const Color(0xFF64748B),
+                    fontSize: ((style.fontSize ?? 14) - 2).clamp(9.0, 12.0),
+                    fontWeight: FontWeight.w400,
+                  ),
                 ),
-              ),
             ],
           ],
         ),
-      ),
-    );
-  }
-
-  String _buildMapConditionsBadgeText() {
-    if (_showMlPredictions) {
-      final h = _mlForecast?.nextAt(DateTime.now());
-      if (h == null) {
-        return _loadingMl
-            ? 'Loading PyTorch forecast…'
-            : _mlError ?? 'ML forecast unavailable';
-      }
-      final time = h.targetTime.toUtc().add(const Duration(hours: 7));
-      return 'PyTorch · origin ${time.hour.toString().padLeft(2, '0')}:00 WIB · AQI ${h.aqi.round()} · Rain ${h.precipitationMm.toStringAsFixed(1)} mm (${(h.rainProbability * 100).round()}%) · ${h.temperatureC.round()}°C';
-    }
-    final cond = _selectedRoute?.conditions ?? _originConditions;
-    final pm25 =
-        _selectedRoute?.pm25UgM3 ?? cond?.airQuality.number('pm25_ug_m3');
-    final aqi = cond?.airQuality.number('aqi')?.round();
-    final rain =
-        _selectedRoute?.rainfallMm ?? cond?.weather.number('precipitation_mm');
-    final speed = cond?.traffic.number('speed_kmh');
-    final stale =
-        cond == null ||
-        cond.airQuality.isStale ||
-        cond.weather.isStale ||
-        cond.traffic.isStale;
-    return '${stale ? "STALE" : "Latest"}: ${aqi == null ? "AQI —" : "AQI $aqi"} · PM2.5 ${pm25?.toStringAsFixed(1) ?? "—"} · Rain ${rain?.toStringAsFixed(1) ?? "—"} mm · Traffic ${speed?.toStringAsFixed(0) ?? "—"} km/h';
-  }
+      );
 
   Widget _buildMlPredictionToggleChip() {
     return FilterChip(
@@ -1497,8 +1508,8 @@ class TripScreenState extends State<TripScreen> {
             // Title
             Text(
               _isPickingStart
-                  ? 'Select start location on map'
-                  : 'Select destination on map',
+                  ? 'Pilih lokasi awal di peta'
+                  : 'Pilih tujuan di peta',
               style: const TextStyle(
                 fontWeight: FontWeight.w800,
                 fontSize: 15,
@@ -1524,7 +1535,7 @@ class TripScreenState extends State<TripScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Selected: $_tempTappedName',
+                          'Terpilih: $_tempTappedName',
                           style: const TextStyle(
                             fontWeight: FontWeight.w700,
                             fontSize: 12,
@@ -1548,9 +1559,9 @@ class TripScreenState extends State<TripScreen> {
             ),
             const SizedBox(height: 8),
 
-            // Nearest Locations Section Title (Only says "Nearest Locations:")
+            // Nearest Locations Section Title (Only says "Lokasi terdekat:")
             const Text(
-              'Nearest Locations:',
+              'Lokasi terdekat:',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
@@ -1560,60 +1571,58 @@ class TripScreenState extends State<TripScreen> {
             const SizedBox(height: 4),
 
             // Vertical list of nearest locations scrolling from top to bottom
-            Expanded(
-              child: ListView.separated(
-                padding: EdgeInsets.zero,
-                itemCount: _nearestSnapOptions.length,
-                separatorBuilder: (context, _) => const Divider(height: 1),
-                itemBuilder: (context, i) {
-                  final opt = _nearestSnapOptions[i];
-                  final isCurrent = _tempTappedPoint == opt.point;
-                  final distMeters = (opt.distanceKm * 1000).round();
-                  return ListTile(
-                    dense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 0,
-                    ),
-                    leading: Icon(
-                      Icons.place,
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              padding: EdgeInsets.zero,
+              itemCount: _nearestSnapOptions.length,
+              separatorBuilder: (context, _) => const Divider(height: 1),
+              itemBuilder: (context, i) {
+                final opt = _nearestSnapOptions[i];
+                final isCurrent = _tempTappedPoint == opt.point;
+                final distMeters = (opt.distanceKm * 1000).round();
+                return ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 0,
+                  ),
+                  leading: Icon(
+                    Icons.place,
+                    color: isCurrent
+                        ? SupraTheme.brand
+                        : SupraTheme.textSecondary,
+                    size: 18,
+                  ),
+                  title: Text(
+                    opt.name,
+                    style: TextStyle(
+                      fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w600,
+                      fontSize: 13,
                       color: isCurrent
                           ? SupraTheme.brand
-                          : SupraTheme.textSecondary,
-                      size: 18,
+                          : SupraTheme.onSurface,
                     ),
-                    title: Text(
-                      opt.name,
-                      style: TextStyle(
-                        fontWeight: isCurrent
-                            ? FontWeight.w800
-                            : FontWeight.w600,
-                        fontSize: 13,
-                        color: isCurrent
-                            ? SupraTheme.brand
-                            : SupraTheme.onSurface,
-                      ),
+                  ),
+                  subtitle: Text(
+                    '$distMeters m dari titik',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: SupraTheme.textSecondary,
                     ),
-                    subtitle: Text(
-                      '$distMeters m away',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: SupraTheme.textSecondary,
-                      ),
-                    ),
-                    trailing: isCurrent
-                        ? const Icon(
-                            Icons.check,
-                            size: 16,
-                            color: SupraTheme.brand,
-                          )
-                        : null,
-                    onTap: () {
-                      _teleportToPoint(opt.point, opt.name);
-                    },
-                  );
-                },
-              ),
+                  ),
+                  trailing: isCurrent
+                      ? const Icon(
+                          Icons.check,
+                          size: 16,
+                          color: SupraTheme.brand,
+                        )
+                      : null,
+                  onTap: () {
+                    _teleportToPoint(opt.point, opt.name);
+                  },
+                );
+              },
             ),
             const SizedBox(height: 4),
 
@@ -1624,7 +1633,7 @@ class TripScreenState extends State<TripScreen> {
               child: ElevatedButton.icon(
                 icon: const Icon(Icons.check_circle_outline, size: 18),
                 label: const Text(
-                  'Confirm location',
+                  'Konfirmasi lokasi',
                   style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                 ),
                 style: ElevatedButton.styleFrom(
@@ -1646,7 +1655,7 @@ class TripScreenState extends State<TripScreen> {
 
     // -------------------------------------------------------------------------
     // Mode B: Environmental Route Options (Traffic, Weather, Air Pollution Evaluation)
-    // Only rendered when user explicitly clicked "Show Route"
+    // Only rendered when user explicitly clicked "Tampilkan rute"
     // -------------------------------------------------------------------------
     if (_calculatedRoutes.isNotEmpty) {
       return Padding(
@@ -1718,7 +1727,7 @@ class TripScreenState extends State<TripScreen> {
                 ),
                 TextButton.icon(
                   icon: const Icon(Icons.edit, size: 14),
-                  label: const Text('Change', style: TextStyle(fontSize: 12)),
+                  label: const Text('Ubah', style: TextStyle(fontSize: 12)),
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                   ),
@@ -1734,22 +1743,10 @@ class TripScreenState extends State<TripScreen> {
             ),
             const Divider(height: 12),
 
-            // List of Environmental Route Options (Car & Motorcycle only)
-            Expanded(
-              child: ListView.separated(
-                padding: EdgeInsets.zero,
-                itemCount: _calculatedRoutes.length + 1,
-                separatorBuilder: (context, _) => const SizedBox(height: 8),
-                itemBuilder: (context, index) {
-                  if (index == _calculatedRoutes.length) {
-                    return RouteEnvironmentSamples(samples: _routeSamples);
-                  }
-                  final opt = _calculatedRoutes[index];
-                  final isSelected = identical(opt, _selectedRoute);
-                  return _buildRouteOptionCard(opt, isSelected);
-                },
-              ),
-            ),
+            for (final option in _calculatedRoutes) ...[
+              _buildRouteOptionCard(option, identical(option, _selectedRoute)),
+              const SizedBox(height: 8),
+            ],
             const SizedBox(height: 8),
 
             // Live Tracking Banner when tracking is active
@@ -1775,7 +1772,7 @@ class TripScreenState extends State<TripScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Route preview (not live GPS): ${_destination.text}',
+                        'Pratinjau rute (bukan GPS langsung): ${_destination.text}',
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
@@ -1797,7 +1794,7 @@ class TripScreenState extends State<TripScreen> {
                   ? ElevatedButton.icon(
                       icon: const Icon(Icons.cancel_outlined, size: 18),
                       label: const Text(
-                        'Close Preview',
+                        'Tutup pratinjau',
                         style: TextStyle(
                           fontWeight: FontWeight.w800,
                           fontSize: 15,
@@ -1829,7 +1826,7 @@ class TripScreenState extends State<TripScreen> {
                             )
                           : const Icon(Icons.check_circle_outline, size: 18),
                       label: const Text(
-                        'Confirm',
+                        'Konfirmasi',
                         style: TextStyle(
                           fontWeight: FontWeight.w800,
                           fontSize: 15,
@@ -1846,13 +1843,15 @@ class TripScreenState extends State<TripScreen> {
                       onPressed: _busy ? null : _confirmTripAndStartTracking,
                     ),
             ),
+            const SizedBox(height: 16),
+            RouteEnvironmentSamples(samples: _routeSamples),
           ],
         ),
       );
     }
 
     // -------------------------------------------------------------------------
-    // Mode C: Initial Origin & Destination Search (with Explicit "Show Route" button)
+    // Mode C: Initial Origin & Destination Search (with Explicit "Tampilkan rute" button)
     // -------------------------------------------------------------------------
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -1864,7 +1863,7 @@ class TripScreenState extends State<TripScreen> {
             children: [
               const Expanded(
                 child: Text(
-                  'Where do you want to go?',
+                  'Ke mana tujuan Anda?',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1926,7 +1925,7 @@ class TripScreenState extends State<TripScreen> {
                         decoration: const InputDecoration(
                           isDense: true,
                           contentPadding: EdgeInsets.symmetric(vertical: 2),
-                          hintText: 'Pick-up location',
+                          hintText: 'Lokasi awal',
                           border: InputBorder.none,
                         ),
                       ),
@@ -1937,7 +1936,7 @@ class TripScreenState extends State<TripScreen> {
                         size: 18,
                         color: SupraTheme.brand,
                       ),
-                      tooltip: 'Select on map',
+                      tooltip: 'Pilih di peta',
                       onPressed: () =>
                           _startPickingMode(forStart: true, focusSearch: false),
                       visualDensity: VisualDensity.compact,
@@ -1988,7 +1987,8 @@ class TripScreenState extends State<TripScreen> {
                         decoration: const InputDecoration(
                           isDense: true,
                           contentPadding: EdgeInsets.symmetric(vertical: 2),
-                          hintText: 'Where to? (e.g. Cibinong City Mall)',
+                          hintText:
+                              'Lokasi tujuan (misalnya Cibinong City Mall)',
                           border: InputBorder.none,
                         ),
                       ),
@@ -1999,7 +1999,7 @@ class TripScreenState extends State<TripScreen> {
                         size: 18,
                         color: SupraTheme.brand,
                       ),
-                      tooltip: 'Select on map',
+                      tooltip: 'Pilih di peta',
                       onPressed: () => _startPickingMode(
                         forStart: false,
                         focusSearch: false,
@@ -2018,17 +2018,17 @@ class TripScreenState extends State<TripScreen> {
             children: [
               _buildQuickActionChip(
                 icon: Icons.home,
-                label: 'Home',
+                label: 'Rumah',
                 onTap: () => _useSavedPlace('home'),
               ),
               const SizedBox(width: 6),
               _buildQuickActionChip(
                 icon: Icons.work,
-                label: 'Work',
+                label: 'Kantor',
                 onTap: () => _useSavedPlace('work'),
               ),
               IconButton(
-                tooltip: 'Saved places & routines',
+                tooltip: 'Tempat dan rutinitas tersimpan',
                 onPressed: _openCommutes,
                 visualDensity: VisualDensity.compact,
                 padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -2041,9 +2041,9 @@ class TripScreenState extends State<TripScreen> {
           ),
           const SizedBox(height: 6),
 
-          // Loading indicator for route calculations: Expanded to fill the sheet area smoothly
           if (_loadingRoutes)
-            const Expanded(
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
               child: Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -2054,7 +2054,7 @@ class TripScreenState extends State<TripScreen> {
                     ),
                     SizedBox(height: 12),
                     Text(
-                      'Calculating optimal eco-routes...',
+                      'Menghitung pilihan rute…',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
@@ -2063,7 +2063,7 @@ class TripScreenState extends State<TripScreen> {
                     ),
                     SizedBox(height: 4),
                     Text(
-                      'Loading route and available origin conditions',
+                      'Memuat rute dan kondisi lokasi awal',
                       style: TextStyle(
                         fontSize: 11,
                         color: SupraTheme.textSecondary,
@@ -2075,56 +2075,49 @@ class TripScreenState extends State<TripScreen> {
             )
           // Live autocomplete search dropdown results
           else if (_searchResults.isNotEmpty)
-            Expanded(
-              child: ListView.separated(
-                padding: EdgeInsets.zero,
-                itemCount: _searchResults.length,
-                separatorBuilder: (context, _) => const Divider(height: 1),
-                itemBuilder: (context, i) {
-                  final place = _searchResults[i];
-                  return ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: const CircleAvatar(
-                      radius: 14,
-                      backgroundColor: Color(0xFFF1F5F9),
-                      child: Icon(
-                        Icons.location_on,
-                        size: 14,
-                        color: SupraTheme.brand,
-                      ),
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              padding: EdgeInsets.zero,
+              itemCount: _searchResults.length,
+              separatorBuilder: (context, _) => const Divider(height: 1),
+              itemBuilder: (context, i) {
+                final place = _searchResults[i];
+                return ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const CircleAvatar(
+                    radius: 14,
+                    backgroundColor: Color(0xFFF1F5F9),
+                    child: Icon(
+                      Icons.location_on,
+                      size: 14,
+                      color: SupraTheme.brand,
                     ),
-                    title: Text(
-                      place.name,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                      ),
+                  ),
+                  title: Text(
+                    place.name,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
                     ),
-                    subtitle: Text(
-                      place.displayName,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: SupraTheme.textSecondary,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    place.displayName,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: SupraTheme.textSecondary,
                     ),
-                    onTap: () => _selectDestination(place.name, place.point),
-                  );
-                },
-              ),
-            )
-          // Trip History Section with Sort Option
-          else ...[
-            _buildTripHistoryHeader(sortedTrips.length),
-            const SizedBox(height: 6),
-            Expanded(child: _buildTripHistoryList(sortedTrips)),
-          ],
-
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: () => _selectDestination(place.name, place.point),
+                );
+              },
+            ),
           const SizedBox(height: 4),
 
-          // Explicit "Show Route" Button: Erased while loading so it never appears in the middle
+          // Explicit "Tampilkan rute" Button: Erased while loading so it never appears in the middle
           if (!_loadingRoutes)
             SizedBox(
               width: double.infinity,
@@ -2132,7 +2125,7 @@ class TripScreenState extends State<TripScreen> {
               child: ElevatedButton.icon(
                 icon: const Icon(Icons.alt_route, size: 18),
                 label: const Text(
-                  'Show Route',
+                  'Tampilkan rute',
                   style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
                 ),
                 style: ElevatedButton.styleFrom(
@@ -2146,6 +2139,12 @@ class TripScreenState extends State<TripScreen> {
                 onPressed: _destCoord == null ? null : _fetchRoutes,
               ),
             ),
+          if (!_loadingRoutes && _searchResults.isEmpty) ...[
+            const SizedBox(height: 16),
+            _buildTripHistoryHeader(sortedTrips.length),
+            const SizedBox(height: 6),
+            _buildTripHistoryList(sortedTrips),
+          ],
         ],
       ),
     );
@@ -2169,33 +2168,41 @@ class TripScreenState extends State<TripScreen> {
   }
 
   Widget _buildTripHistoryHeader(int count) {
-    return Row(
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 8,
       children: [
-        const Text(
-          'Trip History',
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w800,
-            color: SupraTheme.onSurface,
-          ),
-        ),
-        const SizedBox(width: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-          decoration: BoxDecoration(
-            color: SupraTheme.brand.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Text(
-            '$count',
-            style: const TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w800,
-              color: SupraTheme.brand,
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Riwayat perjalanan',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                color: SupraTheme.onSurface,
+              ),
             ),
-          ),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: SupraTheme.brand.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                '$count',
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  color: SupraTheme.brand,
+                ),
+              ),
+            ),
+          ],
         ),
-        const Spacer(),
         // Segmented Sort Selector on the right side: Recent vs Frequency
         Container(
           height: 28,
@@ -2209,14 +2216,14 @@ class TripScreenState extends State<TripScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               _buildSortSegment(
-                title: 'Recent',
+                title: 'Terbaru',
                 icon: Icons.access_time_rounded,
                 isSelected: _historySort == TripHistorySort.recent,
                 onTap: () =>
                     setState(() => _historySort = TripHistorySort.recent),
               ),
               _buildSortSegment(
-                title: 'Frequency',
+                title: 'Frekuensi',
                 icon: Icons.local_fire_department_rounded,
                 isSelected: _historySort == TripHistorySort.frequency,
                 onTap: () =>
@@ -2282,7 +2289,7 @@ class TripScreenState extends State<TripScreen> {
         child: Padding(
           padding: EdgeInsets.all(16.0),
           child: Text(
-            'No saved trips yet.\nSave a route or search a destination to add one!',
+            'Belum ada perjalanan tersimpan.\nSimpan rute atau cari tujuan untuk menambahkannya.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 12, color: SupraTheme.textSecondary),
           ),
@@ -2291,6 +2298,8 @@ class TripScreenState extends State<TripScreen> {
     }
 
     return ListView.separated(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
       padding: EdgeInsets.zero,
       itemCount: trips.length,
       separatorBuilder: (context, _) => const Divider(height: 1),
@@ -2333,7 +2342,7 @@ class TripScreenState extends State<TripScreen> {
               overflow: TextOverflow.ellipsis,
             ),
             subtitle: Text(
-              'From: ${item.start} • ${item.timeAgo}',
+              'Dari: ${item.start} • ${item.timeAgo}',
               style: const TextStyle(
                 fontSize: 10.5,
                 color: SupraTheme.textSecondary,
@@ -2373,7 +2382,7 @@ class TripScreenState extends State<TripScreen> {
                     size: 18,
                     color: SupraTheme.textSecondary,
                   ),
-                  tooltip: 'Delete or reduce frequency',
+                  tooltip: 'Hapus atau kurangi frekuensi',
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.all(4),
                   constraints: const BoxConstraints(),
@@ -2398,95 +2407,108 @@ class TripScreenState extends State<TripScreen> {
       case TransportMode.car:
         icon = Icons.directions_car;
         iconColor = const Color(0xFF2563EB);
-        modeLabel = 'Car (Automobile)';
-        vehicleSub = 'Driving estimate, not live-traffic ETA';
+        modeLabel = 'Mobil';
+        vehicleSub =
+            'Perkiraan waktu berkendara tanpa kondisi lalu lintas terkini';
         break;
       case TransportMode.motorcycle:
         icon = Icons.two_wheeler;
         iconColor = const Color(0xFFF59E0B);
-        modeLabel = 'Motorcycle (Two-Wheeler)';
-        vehicleSub = 'Mode-specific routing required';
+        modeLabel = 'Motor';
+        vehicleSub = 'Rute khusus motor';
         break;
       case TransportMode.publicTransit:
         icon = Icons.directions_bus;
         iconColor = const Color(0xFF0F766E);
         modeLabel = opt.title;
-        vehicleSub = opt.transitJourney?.boardingSummary ?? 'Transit';
+        vehicleSub = opt.transitJourney?.boardingSummary ?? 'Transportasi umum';
         break;
       case TransportMode.walk:
         icon = Icons.directions_walk;
         iconColor = const Color(0xFF7C3AED);
-        modeLabel = 'Walking';
-        vehicleSub = 'Pedestrian routing • Outdoor exposure';
+        modeLabel = 'Jalan kaki';
+        vehicleSub = 'Rute pejalan kaki • Paparan luar ruangan';
         break;
     }
 
-    final fallbackCond = opt.conditions ?? _originConditions;
+    final now = DateTime.now();
+    final fallbackCond = (opt.conditions ?? _originConditions)?.agedAt(now);
+    final mlHour = _showMlPredictions ? _mlForecast?.nextAt(now) : null;
+    final effectiveSpeed = fallbackCond?.traffic.number('speed_kmh');
+    final freeSpeed = fallbackCond?.traffic.number('free_flow_speed_kmh');
     final effectiveDensity =
         opt.trafficDensity ??
-        (fallbackCond?.traffic.number('speed_kmh') != null
-            ? (1.0 -
-                      (fallbackCond!.traffic.number('speed_kmh')! /
-                          (fallbackCond.traffic.number('free_flow_speed_kmh') ??
-                              48.0)))
-                  .clamp(0.05, 0.95)
+        (effectiveSpeed != null && freeSpeed != null && freeSpeed > 0
+            ? (1.0 - effectiveSpeed / freeSpeed).clamp(0.0, 1.0)
             : null);
-    final effectiveSpeed = fallbackCond?.traffic.number('speed_kmh');
     final effectiveRain =
         opt.rainfallMm ?? fallbackCond?.weather.number('precipitation_mm');
     final effectivePm25 =
         opt.pm25UgM3 ?? fallbackCond?.airQuality.number('pm25_ug_m3');
-    final effectiveAqi =
-        fallbackCond?.airQuality.number('aqi')?.round() ??
-        (effectivePm25 != null
-            ? ConditionsRepository.pm25ToUsEpaAqi(effectivePm25)
-            : null);
-    final isStaleSignal =
-        fallbackCond != null &&
-        (fallbackCond.airQuality.isStale ||
-            fallbackCond.weather.isStale ||
-            fallbackCond.traffic.isStale);
-
+    final effectiveAqi = fallbackCond?.aqiSignal.usAqi?.round();
+    final trafficStale = fallbackCond?.traffic.isStale == true;
     String trafficDesc;
-    if (_showMlPredictions) {
-      trafficDesc = 'Traffic ML unavailable';
-    } else if (effectiveDensity == null) {
-      trafficDesc = 'Route traffic unavailable';
+    if (effectiveDensity == null) {
+      trafficDesc = effectiveSpeed == null
+          ? 'Lalu lintas: ${fallbackCond?.traffic.unavailableLabel.toLowerCase() ?? "tidak tersedia"}'
+          : 'Lalu lintas ${effectiveSpeed.round()} km/h';
     } else if (effectiveDensity < 0.35) {
       trafficDesc =
-          '${isStaleSignal ? "STALE · " : ""}Smooth flow${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
+          'Lancar${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
     } else if (effectiveDensity < 0.65) {
       trafficDesc =
-          '${isStaleSignal ? "STALE · " : ""}Moderate congestion${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
+          'Kemacetan sedang${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
     } else {
       trafficDesc =
-          '${isStaleSignal ? "STALE · " : ""}Heavy traffic delay${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
+          'Kemacetan parah${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
     }
 
     final String rainChipLabel;
-    if (_showMlPredictions) {
-      final h = _mlForecast?.nextAt(DateTime.now());
-      rainChipLabel = h == null
-          ? 'ML rain unavailable'
-          : 'ML origin · ${h.precipitationMm.toStringAsFixed(1)} mm (${(h.rainProbability * 100).round()}%)';
-    } else if (effectiveRain != null) {
+    if (mlHour != null) {
       rainChipLabel =
-          '${isStaleSignal ? "STALE · " : ""}Precipitation: ${effectiveRain.toStringAsFixed(1)} mm';
+          'ML lokasi awal · ${mlHour.precipitationMm.toStringAsFixed(1)} mm (${(mlHour.rainProbability * 100).round()}%)';
+    } else if (effectiveRain != null) {
+      final label = fallbackCond?.weather.kind == 'provider_forecast'
+          ? 'Prakiraan hujan'
+          : 'Curah hujan';
+      rainChipLabel = '$label: ${effectiveRain.toStringAsFixed(1)} mm';
     } else {
-      rainChipLabel = opt.rainLabel;
+      rainChipLabel =
+          fallbackCond?.weather.data?['description'] as String? ??
+          opt.rainLabel;
     }
 
-    final String airChipLabel;
-    if (_showMlPredictions) {
-      final h = _mlForecast?.nextAt(DateTime.now());
-      airChipLabel = h == null
-          ? 'ML AQI unavailable'
-          : 'ML origin · US AQI ${h.aqi.round()} · PM2.5 ${h.pm25.toStringAsFixed(1)} µg/m³';
-    } else if (effectivePm25 != null) {
-      airChipLabel =
-          '${isStaleSignal ? "STALE · " : ""}${effectiveAqi != null ? "AQI $effectiveAqi • " : ""}PM2.5: ${effectivePm25.toStringAsFixed(1)} µg/m³';
+    final List<(String, bool)> airReadings;
+    if (mlHour?.aqi != null && mlHour?.pm25 != null) {
+      airReadings = [
+        (
+          'ML lokasi awal · AQI AS ${mlHour!.aqi!.round()} · PM2.5 ${mlHour.pm25!.toStringAsFixed(1)} µg/m³',
+          false,
+        ),
+      ];
+    } else if (mlHour?.estimatedAqi != null) {
+      airReadings = [
+        (
+          'Perkiraan ML · AQI ${mlHour!.estimatedAqi!.round()} · PM2.5 ${mlHour.estimatedPm25!.toStringAsFixed(1)} µg/m³',
+          false,
+        ),
+      ];
+    } else if (mlHour?.providerAqi != null) {
+      airReadings = [
+        ('Prakiraan AQI · ${mlHour!.providerAqi!.round()}', false),
+      ];
     } else {
-      airChipLabel = opt.pm25Label;
+      airReadings = [
+        if (effectiveAqi != null)
+          ('AQI $effectiveAqi', fallbackCond?.aqiSignal.isStale == true),
+        if (effectivePm25 != null)
+          (
+            'PM2.5: ${effectivePm25.toStringAsFixed(1)} µg/m³',
+            fallbackCond?.airQuality.isStale == true,
+          ),
+        if (effectiveAqi == null && effectivePm25 == null)
+          ('Kualitas udara tidak tersedia', false),
+      ];
     }
 
     return InkWell(
@@ -2560,7 +2582,7 @@ class TripScreenState extends State<TripScreen> {
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: const Text(
-                                'RECOMMENDED',
+                                'DISARANKAN',
                                 style: TextStyle(
                                   fontSize: 9,
                                   fontWeight: FontWeight.w800,
@@ -2630,12 +2652,19 @@ class TripScreenState extends State<TripScreen> {
                         color: SupraTheme.textSecondary,
                       ),
                       const SizedBox(width: 3),
-                      Text(
-                        trafficDesc,
-                        style: const TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w600,
-                          color: SupraTheme.textSecondary,
+                      Flexible(
+                        child: _readingText(
+                          [
+                            (
+                              trafficDesc,
+                              effectiveSpeed != null && trafficStale,
+                            ),
+                          ],
+                          const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: SupraTheme.textSecondary,
+                          ),
                         ),
                       ),
                     ],
@@ -2647,7 +2676,7 @@ class TripScreenState extends State<TripScreen> {
                     vertical: 2,
                   ),
                   decoration: BoxDecoration(
-                    color: ((effectiveRain ?? -1) > 0 || _showMlPredictions)
+                    color: ((mlHour?.precipitationMm ?? effectiveRain ?? 0) > 0)
                         ? const Color(0xFFEFF6FF)
                         : const Color(0xFFF1F5F9),
                     borderRadius: BorderRadius.circular(4),
@@ -2658,20 +2687,33 @@ class TripScreenState extends State<TripScreen> {
                       Icon(
                         Icons.water_drop_outlined,
                         size: 11,
-                        color: ((effectiveRain ?? -1) > 0 || _showMlPredictions)
+                        color:
+                            ((mlHour?.precipitationMm ?? effectiveRain ?? 0) >
+                                0)
                             ? const Color(0xFF2563EB)
                             : SupraTheme.textSecondary,
                       ),
                       const SizedBox(width: 3),
-                      Text(
-                        rainChipLabel,
-                        style: TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w600,
-                          color:
-                              ((effectiveRain ?? -1) > 0 || _showMlPredictions)
-                              ? const Color(0xFF1D4ED8)
-                              : SupraTheme.textSecondary,
+                      Flexible(
+                        child: _readingText(
+                          [
+                            (
+                              rainChipLabel,
+                              mlHour == null &&
+                                  fallbackCond?.weather.isStale == true,
+                            ),
+                          ],
+                          TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color:
+                                ((mlHour?.precipitationMm ??
+                                        effectiveRain ??
+                                        0) >
+                                    0)
+                                ? const Color(0xFF1D4ED8)
+                                : SupraTheme.textSecondary,
+                          ),
                         ),
                       ),
                     ],
@@ -2683,9 +2725,9 @@ class TripScreenState extends State<TripScreen> {
                     vertical: 2,
                   ),
                   decoration: BoxDecoration(
-                    color: (effectivePm25 == null && !_showMlPredictions)
+                    color: (mlHour == null && effectivePm25 == null)
                         ? const Color(0xFFF1F5F9)
-                        : (effectivePm25 ?? 36) >= 35
+                        : (mlHour?.pm25 ?? effectivePm25 ?? 0) >= 35
                         ? const Color(0xFFFEF3C7)
                         : const Color(0xFFF0FDF4),
                     borderRadius: BorderRadius.circular(4),
@@ -2696,23 +2738,25 @@ class TripScreenState extends State<TripScreen> {
                       Icon(
                         Icons.air,
                         size: 11,
-                        color: (effectivePm25 == null && !_showMlPredictions)
+                        color: (mlHour == null && effectivePm25 == null)
                             ? Colors.grey
-                            : (effectivePm25 ?? 36) >= 35
+                            : (mlHour?.pm25 ?? effectivePm25 ?? 0) >= 35
                             ? const Color(0xFFD97706)
                             : const Color(0xFF16A34A),
                       ),
                       const SizedBox(width: 3),
-                      Text(
-                        airChipLabel,
-                        style: TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w700,
-                          color: (effectivePm25 == null && !_showMlPredictions)
-                              ? Colors.grey
-                              : (effectivePm25 ?? 36) >= 35
-                              ? const Color(0xFF92400E)
-                              : const Color(0xFF15803D),
+                      Flexible(
+                        child: _readingText(
+                          airReadings,
+                          TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: (mlHour == null && effectivePm25 == null)
+                                ? Colors.grey
+                                : (mlHour?.pm25 ?? effectivePm25 ?? 0) >= 35
+                                ? const Color(0xFF92400E)
+                                : const Color(0xFF15803D),
+                          ),
                         ),
                       ),
                     ],
@@ -2723,17 +2767,14 @@ class TripScreenState extends State<TripScreen> {
 
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                opt.provenanceLabel,
-                style: const TextStyle(
-                  fontSize: 10,
-                  color: SupraTheme.textSecondary,
-                ),
+              child: SourceInfoButton(
+                title: 'Sumber rute',
+                details: opt.provenanceLabel,
               ),
             ),
             if (opt.transitJourney != null)
               TransitJourneyDetails(journey: opt.transitJourney!),
-            // Health & Safety Advisory
+            // Anjuran kesehatan dan keselamatan
             if (opt.protectiveMeasures.isNotEmpty) ...[
               const SizedBox(height: 6),
               Container(

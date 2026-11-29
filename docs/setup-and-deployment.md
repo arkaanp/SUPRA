@@ -72,13 +72,9 @@ The repository separates testing into **Unit**, **Integration**, and **System** 
 
 ## 4. Production Deployment on Render
 
-Because Render has no native Rust runtime and `ml/serve.py` binds exclusively to `127.0.0.1:8001`, [`Dockerfile`](../Dockerfile) packages the compiled Rust binary (`rust:1-slim-bookworm`), CPU PyTorch + Python runtime (`python:3.12-slim-bookworm`), and `file_gtfs/` together in one container, orchestrated by [`render.yaml`](../render.yaml).
+The [Render Blueprint](../render.yaml) targets the existing `supra-demo-api` service and builds its Rust backend, Python ML service, and TransJakarta GTFS from the [Render Dockerfile](../deploy/render/Dockerfile). Nginx listens on Render's public port and proxies to the backend on loopback.
 
-1. **Create Blueprint on Render:** Connect `arkaanp/SUPRA` (`main`) via **New + → Blueprint**; Render reads `render.yaml`.
-2. **Fill Secret Environment Variables:**
-   - `DATABASE_URL` (use Supabase's IPv4-compatible **Session Pooler** URI if needed)
-   - `SUPABASE_URL`, `PUBLIC_BASE_URL` (`https://<your-service>.onrender.com`)
-   - `OPENAQ_API_KEY`, `TOMTOM_API_KEY`, `GEMINI_API_KEY` (and confirm `GEMINI_MODEL`)
-   - Non-secret defaults (`PORT=3000`, `INTELLIGENCE_URL=http://127.0.0.1:8001`, `TRANSJAKARTA_GTFS_DIR=/app/file_gtfs`, `AVATAR_STORAGE_DIR=/app/uploads/avatars`, `ALERTS_ENABLED=true`) are pre-configured in `render.yaml`.
+1. **Connect the repository:** In Render, connect `arkaanp/SUPRA` and select `main`.
+2. **Configure credentials and migrations:** Follow the [Render runbook](../deploy/render/README.md) for Supabase credentials, provider keys, and applying the SQL migrations.
 3. **Verify Health:** Check `GET /health/live` and `GET /health/ready` return `200 OK`.
 4. **Build Clients Against Render:** Set `SUPRA_API_URL` in `mobile/config/local.json` to `https://<your-service>.onrender.com` and build APK/AAB (`fvm flutter build apk --release --dart-define-from-file=config/local.json`) or Web (`fvm flutter build web --dart-define-from-file=config/local.json`).

@@ -1,3 +1,5 @@
+import '../utils/display_text.dart';
+
 class ConditionSignal {
   const ConditionSignal({
     required this.status,
@@ -17,6 +19,53 @@ class ConditionSignal {
 
   /// When these particular values were fetched, not the latest refresh attempt.
   final DateTime? receivedAt;
+
+  String get providerLabel => switch (source) {
+    'bmkg' => 'BMKG',
+    'met_norway' => 'MET Norway',
+    'open_meteo' => 'Open-Meteo',
+    'open_meteo_cams' => 'Open-Meteo / CAMS',
+    'openaq' => 'OpenAQ',
+    'tomtom' => 'TomTom',
+    'supra_backend' => 'Server SUPRA',
+    _ => source,
+  };
+
+  String get unavailableLabel => switch (message) {
+    'not_configured' => 'Belum dikonfigurasi',
+    'provider_invalid_credentials' => 'API key penyedia tidak valid',
+    'provider_access_denied' => 'Akses ditolak',
+    'provider_rate_limited' => 'Batas permintaan tercapai',
+    'provider_timeout' => 'Waktu tunggu habis',
+    'invalid_provider_response' => 'Respons penyedia tidak valid',
+    'stale_provider_data' => 'Data penyedia sudah lama',
+    _ => 'Tidak tersedia',
+  };
+
+  String get sourceDetails => [
+    '$providerLabel · ${signalStatusLabel(status)}${kind == null ? '' : ' · ${signalKindLabel(kind)}'}',
+    if (validAt != null) 'Berlaku: ${formatWib(validAt!)}',
+    if (receivedAt != null) 'Diambil: ${formatWib(receivedAt!)}',
+    if (data?['station_name'] != null) 'Stasiun: ${data!['station_name']}',
+    if (data?['distance_km'] is num)
+      'Jarak: ${(data!['distance_km'] as num).toStringAsFixed(1)} km',
+    if (data?['provider']?['name'] != null)
+      'Penyedia: ${data!['provider']['name']}',
+    if (data?['owner']?['name'] != null) 'Pemilik: ${data!['owner']['name']}',
+    for (final l in data?['licenses'] as List? ?? [])
+      'Lisensi: ${l['name'] ?? 'Lihat ketentuan sumber'}${l['attribution']?['name'] == null ? '' : ' · ${l['attribution']['name']}'}',
+    if (source == 'tomtom' && message == 'provider_invalid_credentials')
+      'TomTom menolak API key server (HTTP 401). Perbarui TOMTOM_API_KEY di server.'
+    else if (source == 'tomtom' && message == 'provider_access_denied')
+      'Periksa akses Flow Segment Data dan pembatasan API key server di TomTom.'
+    else if (message.startsWith('provider_') ||
+        message == 'not_configured' ||
+        message == 'invalid_provider_response' ||
+        message == 'stale_provider_data')
+      unavailableLabel
+    else if (message.isNotEmpty)
+      message,
+  ].join('\n');
 
   bool get hasData => data != null && data!.isNotEmpty;
   bool get isStale => status == 'stale';
@@ -45,7 +94,9 @@ class ConditionSignal {
         ? const Duration(minutes: 2)
         : const Duration(hours: 3);
     if (time != null && now.toUtc().difference(time.toUtc()) > maxAge) {
-      return asStale('Last-known reading; freshness window exceeded.');
+      return asStale(
+        'Data terakhir tersimpan; batas waktu kesegaran data terlampaui.',
+      );
     }
     return this;
   }
@@ -69,9 +120,13 @@ class ConditionSignal {
     return age >= const Duration(minutes: -10) && age <= maxAge;
   }
 
+  double? get usAqi => data?['aqi_standard'] == 'US EPA' ? number('aqi') : null;
+
   double? number(String key) {
     final value = data?[key];
-    return value is num && value.isFinite && value >= 0
+    return value is num &&
+            value.isFinite &&
+            (value >= 0 || key == 'temperature_c')
         ? value.toDouble()
         : null;
   }
@@ -97,6 +152,7 @@ class CurrentConditions {
     required this.retrievedAt,
     required this.weather,
     required this.airQuality,
+    this.airIndex,
     required this.traffic,
   });
   final double latitude;
@@ -104,7 +160,17 @@ class CurrentConditions {
   final DateTime retrievedAt;
   final ConditionSignal weather;
   final ConditionSignal airQuality;
+  final ConditionSignal? airIndex;
+  ConditionSignal get aqiSignal => airIndex ?? airQuality;
   final ConditionSignal traffic;
+
+  String get sourceDetails => [
+    airQuality.sourceDetails,
+    if (airIndex != null) airIndex!.sourceDetails,
+    weather.sourceDetails,
+    traffic.sourceDetails,
+    'Diperiksa ${formatWib(retrievedAt)}',
+  ].join('\n\n');
 
   CurrentConditions agedAt(DateTime now) => CurrentConditions(
     latitude: latitude,
@@ -112,6 +178,7 @@ class CurrentConditions {
     retrievedAt: retrievedAt,
     weather: weather.agedAt(now),
     airQuality: airQuality.agedAt(now),
+    airIndex: airIndex?.agedAt(now),
     traffic: traffic.agedAt(now),
   );
 
@@ -125,7 +192,7 @@ class CurrentConditions {
           retrievedAt.toUtc().difference(oldTime.toUtc()) <=
               const Duration(hours: 24)) {
         return old!.asStale(
-          'Latest lookup unavailable. Showing last-known data. ${next.message}',
+          'Data terbaru tidak tersedia. Menampilkan data terakhir tersimpan. ${next.message}',
         );
       }
       return next;
@@ -141,8 +208,25 @@ class CurrentConditions {
       retrievedAt: retrievedAt,
       weather: signal(weather, sameLocation ? previous.weather : null),
       airQuality: signal(airQuality, sameLocation ? previous.airQuality : null),
+      airIndex:
+          airIndex?.withReceipt(retrievedAt) ??
+          (airQuality.usAqi == null && sameLocation && previous.airIndex != null
+              ? _retainedIndex(previous.airIndex!, retrievedAt)
+              : null),
       traffic: signal(traffic, sameLocation ? previous.traffic : null),
     );
+  }
+
+  static ConditionSignal? _retainedIndex(
+    ConditionSignal previous,
+    DateTime now,
+  ) {
+    final time = previous.validAt ?? previous.receivedAt;
+    return time != null && now.difference(time) <= const Duration(hours: 24)
+        ? previous.asStale(
+            'AQI terbaru tidak tersedia. Menampilkan indeks terakhir tersimpan.',
+          )
+        : null;
   }
 
   Map<String, dynamic> toJson() => {
@@ -151,6 +235,7 @@ class CurrentConditions {
     'retrieved_at': retrievedAt.toUtc().toIso8601String(),
     'weather': weather.toJson(),
     'air_quality': airQuality.toJson(),
+    if (airIndex != null) 'air_index': airIndex!.toJson(),
     'traffic': traffic.toJson(),
   };
 
@@ -164,6 +249,9 @@ class CurrentConditions {
     airQuality: ConditionSignal.fromJson(
       json['air_quality'] as Map<String, dynamic>,
     ),
+    airIndex: json['air_index'] is Map<String, dynamic>
+        ? ConditionSignal.fromJson(json['air_index'] as Map<String, dynamic>)
+        : null,
     traffic: ConditionSignal.fromJson(json['traffic'] as Map<String, dynamic>),
   );
 }

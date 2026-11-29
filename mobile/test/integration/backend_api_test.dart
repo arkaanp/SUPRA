@@ -18,7 +18,7 @@ void main() {
           expect(req.headers['Authorization'], 'Bearer test-token');
           expect(req.followRedirects, false);
           expect(req.url.path, '/api/users');
-          expect(jsonDecode(req.body), {'full_name': 'Test Rider'});
+          expect(jsonDecode(req.body), {'username': 'test_rider'});
           return http.Response(
             '{"error":"Resource already exists","code":"conflict"}',
             409,
@@ -28,11 +28,11 @@ void main() {
       addTearDown(client.close);
       final api = BackendApi(client: client, baseUrl: 'http://localhost:3000/');
       await expectLater(
-        api.request('POST', '/api/users', {'full_name': 'Test Rider'}),
+        api.request('POST', '/api/users', {'username': 'test_rider'}),
         throwsA(
           isA<ApiException>()
               .having((e) => e.status, 'status', 409)
-              .having((e) => e.message, 'message', 'Resource already exists'),
+              .having((e) => e.message, 'message', 'Data sudah ada.'),
         ),
       );
     },
@@ -49,7 +49,11 @@ void main() {
     );
     final expected = isA<ApiException>()
         .having((e) => e.status, 'status', 504)
-        .having((e) => e.message, 'message', contains('Refresh to check'));
+        .having(
+          (e) => e.message,
+          'message',
+          contains('Perbarui untuk memeriksa'),
+        );
     await expectLater(api.request('POST', '/api/trips', {}), throwsA(expected));
     await expectLater(
       api.uploadBytes('/api/profile/avatar', [1]),

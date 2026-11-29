@@ -31,6 +31,10 @@ class ConditionsRepository {
     String? adm4,
     bool refresh = false,
   }) async {
+    adm4 ??= greaterJakartaLandmarks
+        .where((place) => place.point == point)
+        .firstOrNull
+        ?.adm4;
     final user = _userId();
     final scope = user ?? 'signed-out';
     if (user != null) {
@@ -162,7 +166,6 @@ class ConditionsRepository {
   static const unavailable = ConditionSignal(
     status: 'unavailable',
     source: 'supra_backend',
-    message:
-        'No current reading available. No cached reading for this location.',
+    message: 'Data terkini dan data tersimpan untuk lokasi ini belum tersedia.',
   );
 }

@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart' hide Route;
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart' as supabase;
@@ -32,8 +34,6 @@ class SupraService extends ChangeNotifier {
   User? _currentUser;
   User? get currentUser => _currentUser;
   bool get isLoggedIn => _currentUser != null;
-  bool _recoveringPassword = false;
-  bool get recoveringPassword => _recoveringPassword;
   final List<Trip> _trips = [];
   List<Trip> get trips => List.unmodifiable(_trips);
   final Set<String> _finishedTripIds = {};
@@ -55,19 +55,9 @@ class SupraService extends ChangeNotifier {
   void initializeAuth(supabase.SupabaseClient client) {
     _authSubscription?.cancel();
     _supabase = client;
-    final initialUri = Uri.base;
-    if (initialUri.queryParameters['type'] == 'recovery' ||
-        initialUri.fragment.contains('type=recovery')) {
-      _recoveringPassword = true;
-    }
     _applySession(client.auth.currentSession);
     _authSubscription = client.auth.onAuthStateChange.listen(
-      (event) {
-        if (event.event == supabase.AuthChangeEvent.passwordRecovery) {
-          _recoveringPassword = true;
-        }
-        _applySession(event.session);
-      },
+      (event) => _applySession(event.session),
       onError: (Object error, StackTrace trace) {
         if (client.auth.currentSession == null) {
           _applySession(null);
@@ -78,26 +68,24 @@ class SupraService extends ChangeNotifier {
 
   supabase.GoTrueClient get _auth {
     final client = _supabase;
-    if (client == null) throw StateError('Supabase is not initialized.');
+    if (client == null) throw StateError('Supabase belum diinisialisasi.');
     return client.auth;
   }
 
   void _applySession(supabase.Session? session) {
     final previous = _currentUser?.id;
     final user = session?.user;
-    if (user == null) _recoveringPassword = false;
     _currentUser = user == null
         ? null
         : User(
             id: user.id,
-            fullName:
-                (user.userMetadata?['full_name'] as String?) ??
-                user.email?.split('@').first ??
-                'Supra user',
-            email: user.email ?? '',
+            username:
+                (previous == user.id ? _currentUser?.username : null) ??
+                user.userMetadata?['username'] as String? ??
+                '',
             avatarUrl:
-                (user.userMetadata?['avatar_url'] as String?) ??
-                _currentUser?.avatarUrl,
+                (previous == user.id ? _currentUser?.avatarUrl : null) ??
+                user.userMetadata?['avatar_url'] as String?,
             createdAt: DateTime.parse(user.createdAt),
           );
     if (previous != _currentUser?.id) {
@@ -114,7 +102,7 @@ class SupraService extends ChangeNotifier {
 
   void _requireSameUser(String id) {
     if (_currentUser?.id != id) {
-      throw StateError('The signed-in user changed. Please try again.');
+      throw StateError('Akun yang login berubah. Coba lagi.');
     }
   }
 
@@ -122,17 +110,17 @@ class SupraService extends ChangeNotifier {
     Future<T> Function(BackendApi api, String id) action,
   ) async {
     final id = _currentUser?.id;
-    if (id == null) throw StateError('Please sign in first.');
+    if (id == null) throw StateError('Login terlebih dahulu.');
     final client = AuthenticatedClient(
       baseUrl: Uri.parse(_apiBaseUrl),
       inner: _httpClientFactory?.call(),
       accessToken: () async {
         var session = _auth.currentSession;
-        if (session == null) throw StateError('Please sign in first.');
+        if (session == null) throw StateError('Login terlebih dahulu.');
         if (session.isExpired) session = (await _auth.refreshSession()).session;
         _requireSameUser(id);
         if (session == null || session.isExpired) {
-          throw StateError('Please sign in again.');
+          throw StateError('Login kembali.');
         }
         return session.accessToken;
       },
@@ -145,16 +133,10 @@ class SupraService extends ChangeNotifier {
   }
 
   Future<void> loadAccount() => _withApi((api, id) async {
-    final user = _currentUser!;
-    final profileResponse = await api.request('POST', '/api/users', {
-      'full_name': user.fullName,
-    });
-    if (profileResponse is Map<String, dynamic> &&
-        profileResponse.containsKey('id') &&
-        profileResponse.containsKey('full_name')) {
-      _requireSameUser(id);
-      _currentUser = User.fromJson(profileResponse);
-    }
+    final profile = await api.request('POST', '/api/users', {});
+    _requireSameUser(id);
+    _currentUser = User.fromJson(profile as Map<String, dynamic>);
+    notifyListeners();
     final trips = (await api.request('GET', '/api/trips') as List)
         .map((v) => Trip.fromJson(v as Map<String, dynamic>))
         .toList();
@@ -184,21 +166,25 @@ class SupraService extends ChangeNotifier {
     notifyListeners();
   });
 
-  Future<User> updateProfile(String fullName) => _withApi((api, id) async {
-    final trimmed = fullName.trim();
-    if (trimmed.isEmpty) {
-      throw StateError('Name cannot be empty.');
+  Future<User> updateProfile(String username) => _withApi((api, id) async {
+    final trimmed = username.trim();
+    if (!User.isValidUsername(trimmed)) throw StateError(User.usernameHint);
+    final User updated;
+    try {
+      updated = User.fromJson(
+        await api.request('PUT', '/api/profile', {'username': trimmed})
+            as Map<String, dynamic>,
+      );
+    } on ApiException catch (error) {
+      if (error.status == 409) throw StateError('Username sudah digunakan.');
+      rethrow;
     }
-    final updated = User.fromJson(
-      await api.request('PUT', '/api/profile', {'full_name': trimmed})
-          as Map<String, dynamic>,
-    );
     _requireSameUser(id);
     _currentUser = updated;
     notifyListeners();
     try {
       await _auth.updateUser(
-        supabase.UserAttributes(data: {'full_name': trimmed}),
+        supabase.UserAttributes(data: {'username': updated.username}),
       );
     } catch (_) {
       // Best-effort sync with Supabase Auth metadata; DB is source of truth.
@@ -256,69 +242,90 @@ class SupraService extends ChangeNotifier {
     return result;
   });
 
-  Future<User> login(String email, String password) async {
-    if (email.trim().isEmpty || password.isEmpty) {
-      throw StateError('Please enter email and password.');
+  Future<dynamic> _sendCredentials(
+    String endpoint,
+    String username,
+    String password,
+  ) async {
+    if (kReleaseMode && Uri.parse(_apiBaseUrl).scheme != 'https') {
+      throw StateError('Akses akun memerlukan alamat API HTTPS.');
     }
-    final result = await _auth.signInWithPassword(
-      email: email.trim(),
-      password: password,
+    final client = _httpClientFactory?.call() ?? http.Client();
+    try {
+      return await BackendApi(
+        client: client,
+        baseUrl: _apiBaseUrl,
+      ).request('POST', endpoint, {'username': username, 'password': password});
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<User> login(String username, String password) async {
+    final value = username.trim();
+    if (value.isEmpty || value.contains('@') || password.isEmpty) {
+      throw StateError('Masukkan username dan password.');
+    }
+    final session = await _sendCredentials(
+      '/api/auth/username-login',
+      value,
+      password,
     );
+    final result = await _auth.recoverSession(jsonEncode(session));
     if (result.session == null) {
-      throw StateError('Sign-in did not create a session.');
+      throw StateError('Login gagal membuat sesi.');
     }
     _applySession(result.session);
     return _currentUser!;
   }
 
-  Future<void> register(String fullName, String email, String password) async {
-    if (fullName.trim().isEmpty || email.trim().isEmpty || password.isEmpty) {
-      throw StateError('Please complete all fields.');
+  Future<void> register(String username, String password) async {
+    if (!User.isValidUsername(username)) throw StateError(User.usernameHint);
+    _validatePassword(password);
+    try {
+      await _sendCredentials(
+        '/api/auth/register',
+        username.trim().toLowerCase(),
+        password,
+      );
+    } on ApiException catch (error) {
+      if (error.status == 409) throw StateError('Username sudah digunakan.');
+      rethrow;
     }
-    final result = await _auth.signUp(
-      email: email.trim(),
-      password: password,
-      data: {'full_name': fullName.trim()},
-    );
-    if (result.session != null) _applySession(result.session);
+  }
+
+  void _validatePassword(String password) {
+    if (password.runes.length < 8 || utf8.encode(password).length > 72) {
+      throw StateError(
+        'Gunakan password minimal 8 karakter dan maksimal 72 byte.',
+      );
+    }
+  }
+
+  Future<void> changePassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
+    _validatePassword(newPassword);
+    final user = _currentUser;
+    if (user == null) throw StateError('Login terlebih dahulu.');
+    final session = await _sendCredentials(
+      '/api/auth/username-login',
+      user.username,
+      currentPassword,
+    ) as Map<String, dynamic>;
+    _requireSameUser(user.id);
+    if ((session['user'] as Map?)?['id'] != user.id) {
+      throw StateError('Login dengan username saat ini, lalu coba lagi.');
+    }
+    await _auth.recoverSession(jsonEncode(session));
+    _requireSameUser(user.id);
+    await _auth.updateUser(supabase.UserAttributes(password: newPassword));
   }
 
   Future<void> logout() async {
     await _auth.signOut();
     _applySession(null);
-  }
-
-  Future<void> requestPasswordRecovery(String email) async {
-    final address = email.trim();
-    if (!address.contains('@')) throw StateError('Enter your email address.');
-    const redirect = String.fromEnvironment('RECOVERY_REDIRECT_URL');
-    await _auth.resetPasswordForEmail(
-      address,
-      redirectTo: redirect.isEmpty ? null : redirect,
-    );
-  }
-
-  Future<void> verifyRecoveryCode(String email, String code) async {
-    final result = await _auth.verifyOTP(
-      email: email.trim(),
-      token: code.trim(),
-      type: supabase.OtpType.recovery,
-    );
-    if (result.session == null) {
-      throw StateError('Recovery code did not establish a session.');
-    }
-    _recoveringPassword = true;
-    _applySession(result.session);
-  }
-
-  Future<void> completePasswordRecovery(String password) async {
-    if (!_recoveringPassword || _auth.currentSession == null) {
-      throw StateError('Verify your recovery link or code first.');
-    }
-    if (password.length < 8) throw StateError('Use at least 8 characters.');
-    await _auth.updateUser(supabase.UserAttributes(password: password));
-    _recoveringPassword = false;
-    notifyListeners();
   }
 
   Future<Trip> createTrip({

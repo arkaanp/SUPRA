@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../models/user.dart';
+
 import 'package:supra_mobile_ui/services/supra_api_service.dart';
 
 class RegisterScreen extends StatefulWidget {
@@ -10,16 +12,14 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
-  final _name = TextEditingController();
-  final _email = TextEditingController();
+  final _username = TextEditingController();
   final _password = TextEditingController();
   final _confirm = TextEditingController();
   bool _loading = false;
 
   @override
   void dispose() {
-    _name.dispose();
-    _email.dispose();
+    _username.dispose();
     _password.dispose();
     _confirm.dispose();
     super.dispose();
@@ -29,7 +29,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (_password.text != _confirm.text) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Passwords do not match'),
+          content: Text('Password tidak cocok'),
           backgroundColor: Colors.red,
         ),
       );
@@ -38,22 +38,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
     setState(() => _loading = true);
     try {
       await SupraService.instance.register(
-        _name.text.trim(),
-        _email.text.trim(),
+        _username.text.trim(),
         _password.text,
       );
       if (!mounted) return;
-      if (!SupraService.instance.isLoggedIn) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Check your email to confirm your account, then sign in.',
-            ),
-          ),
-        );
-        Navigator.of(context).popUntil((route) => route.isFirst);
-        return;
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Akun berhasil dibuat. Login dengan username Anda.'),
+        ),
+      );
       Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (e) {
       if (!mounted) return;
@@ -68,7 +61,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Create account')),
+      appBar: AppBar(title: const Text('Sign up')),
       body: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
@@ -77,25 +70,19 @@ class _RegisterScreenState extends State<RegisterScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                'Create account',
+                'Sign up',
                 style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 8),
               TextField(
-                controller: _name,
+                controller: _username,
+                autocorrect: false,
+                autofillHints: const [AutofillHints.newUsername],
                 decoration: const InputDecoration(
-                  labelText: 'Full name',
+                  labelText: 'Username',
+                  helperText: User.usernameHint,
                   prefixIcon: Icon(Icons.person_outline),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _email,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
-                  labelText: 'Email',
-                  prefixIcon: Icon(Icons.email_outlined),
                 ),
               ),
               const SizedBox(height: 16),
@@ -112,9 +99,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 controller: _confirm,
                 obscureText: true,
                 decoration: const InputDecoration(
-                  labelText: 'Confirm password',
+                  labelText: 'Konfirmasi password',
                   prefixIcon: Icon(Icons.lock_outline),
                 ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Anda dapat mengubah username di Profil. Simpan password dengan aman. Password yang terlupa belum dapat direset melalui aplikasi.',
               ),
               const SizedBox(height: 24),
               ElevatedButton(
@@ -128,12 +119,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           color: Colors.white,
                         ),
                       )
-                    : const Text('Create account'),
+                    : const Text('Sign up'),
               ),
               const SizedBox(height: 16),
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
-                child: const Text('Already have an account? Sign in'),
+                child: const Text('Sudah punya akun? Login'),
               ),
             ],
           ),

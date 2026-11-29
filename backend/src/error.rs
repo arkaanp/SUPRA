@@ -11,7 +11,10 @@ pub enum AppError {
     NotFound,
     MethodNotAllowed,
     Unavailable,
+    ForecastUnavailable(&'static str),
     Conflict,
+    InvalidCredentials,
+    TooManyAttempts,
     Internal(sqlx::Error),
 }
 
@@ -53,10 +56,25 @@ impl IntoResponse for AppError {
                 "method_not_allowed",
                 "Method not allowed".into(),
             ),
+            Self::ForecastUnavailable(reason) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "forecast_unavailable",
+                reason.into(),
+            ),
             Self::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "unavailable",
                 "Service not ready".into(),
+            ),
+            Self::InvalidCredentials => (
+                StatusCode::UNAUTHORIZED,
+                "invalid_credentials",
+                "Invalid username or password".into(),
+            ),
+            Self::TooManyAttempts => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Too many login attempts. Try again later.".into(),
             ),
             Self::Conflict => (
                 StatusCode::CONFLICT,

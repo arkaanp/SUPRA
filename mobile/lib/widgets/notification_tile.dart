@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+
+import 'source_info_button.dart';
 
 import '../models/notification.dart';
 import '../theme/app_theme.dart';
@@ -41,7 +42,7 @@ class NotificationTile extends StatelessWidget {
             children: [
               if (onSelectionChanged != null)
                 Semantics(
-                  label: 'Select alert: ${notification.title}',
+                  label: 'Pilih peringatan: ${notification.displayTitle}',
                   child: Checkbox(
                     value: selected,
                     onChanged: actionsEnabled
@@ -50,7 +51,7 @@ class NotificationTile extends StatelessWidget {
                   ),
                 ),
               Tooltip(
-                message: notification.isRead ? 'Read' : 'Unread',
+                message: notification.isRead ? 'Sudah dibaca' : 'Belum dibaca',
                 child: Container(
                   width: 10,
                   height: 10,
@@ -86,7 +87,7 @@ class NotificationTile extends StatelessWidget {
                     ),
                     SizedBox(width: 3),
                     Text(
-                      'PUBLISHER NEWS',
+                      'BERITA',
                       style: TextStyle(
                         fontSize: 9,
                         fontWeight: FontWeight.w800,
@@ -99,7 +100,7 @@ class NotificationTile extends StatelessWidget {
             ],
             Expanded(
               child: Text(
-                notification.title,
+                notification.displayTitle,
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
                   fontSize: 13.5,
@@ -116,7 +117,7 @@ class NotificationTile extends StatelessWidget {
           children: [
             const SizedBox(height: 4),
             Text(
-              notification.messageBody,
+              notification.displayBody,
               style: TextStyle(
                 fontSize: 12.5,
                 color: notification.isRead
@@ -128,7 +129,7 @@ class NotificationTile extends StatelessWidget {
             const SizedBox(height: 6),
             if (notification.expiresAt?.isBefore(DateTime.now()) == true)
               const Text(
-                'Expired report — kept for history',
+                'Berita kedaluwarsa — disimpan sebagai riwayat',
                 style: TextStyle(fontSize: 11, color: Colors.grey),
               ),
             if (onToggleRead != null)
@@ -143,7 +144,9 @@ class NotificationTile extends StatelessWidget {
                     size: 16,
                   ),
                   label: Text(
-                    notification.isRead ? 'Mark unread' : 'Mark read',
+                    notification.isRead
+                        ? 'Tandai belum dibaca'
+                        : 'Tandai sudah dibaca',
                   ),
                 ),
               ),
@@ -168,35 +171,10 @@ class NotificationTile extends StatelessWidget {
                       ),
                       onPressed: onReadNews,
                     ),
-                  TextButton.icon(
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                    ),
-                    icon: const Icon(Icons.open_in_new, size: 13),
-                    label: const Text(
-                      'Read source report',
-                      style: TextStyle(fontSize: 11.5),
-                    ),
-                    onPressed: () async {
-                      final uri = Uri.tryParse(notification.sourceUrl!);
-                      if (uri == null ||
-                          uri.scheme != 'https' ||
-                          uri.host.isEmpty) {
-                        return;
-                      }
-                      try {
-                        if (!await launchUrl(uri)) {
-                          throw StateError('Source could not open');
-                        }
-                      } catch (_) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(notification.sourceUrl!)),
-                          );
-                        }
-                      }
-                    },
+                  SourceInfoButton(
+                    title: 'Sumber berita',
+                    details: notification.sourceUrl!,
+                    url: notification.sourceUrl,
                   ),
                 ],
               ),
@@ -212,7 +190,7 @@ class NotificationTile extends StatelessWidget {
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
-                    '${severity.label()} severity',
+                    severity.label(),
                     style: TextStyle(
                       color: severity.color(),
                       fontWeight: FontWeight.w700,

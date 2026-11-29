@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'source_info_button.dart';
+import 'weather_icon.dart';
+
 import '../models/environmental_zone.dart';
 
 /// Compact sample footprint; the detailed reading lives in the route sheet.
@@ -10,7 +13,7 @@ class EnvironmentalSampleMarker extends StatelessWidget {
   Widget build(BuildContext context) {
     final rain = sample.rainfallMm;
     return Tooltip(
-      message: '${sample.mapLabel}\n${sample.healthAdvisory}',
+      message: sample.mapLabel,
       child: Container(
         decoration: BoxDecoration(
           color: sample.solidAqiColor.withValues(alpha: 0.20),
@@ -63,7 +66,7 @@ class RouteEnvironmentSamples extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       const Text(
-        'Conditions along your route',
+        'Kondisi di sepanjang rute',
         style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
       ),
       const SizedBox(height: 6),
@@ -72,12 +75,12 @@ class RouteEnvironmentSamples extends StatelessWidget {
         runSpacing: 4,
         children: [
           for (final band in [
-            (Colors.green, 'Good'),
-            (Colors.amber, 'Moderate'),
-            (Colors.orange, 'Sensitive'),
-            (Colors.red, 'Unhealthy'),
-            (Colors.purple, 'Very unhealthy'),
-            (const Color(0xFF7F1D1D), 'Hazardous'),
+            (Colors.green, 'Baik'),
+            (Colors.amber, 'Sedang'),
+            (Colors.orange, 'Sensitif'),
+            (Colors.red, 'Tidak sehat'),
+            (Colors.purple, 'Sangat tidak sehat'),
+            (const Color(0xFF7F1D1D), 'Berbahaya'),
           ])
             Row(
               mainAxisSize: MainAxisSize.min,
@@ -92,92 +95,168 @@ class RouteEnvironmentSamples extends StatelessWidget {
       const Padding(
         padding: EdgeInsets.symmetric(vertical: 6),
         child: Text(
-          'Squares mark samples. PM2.5 color bands are not an official AQI. Blue symbols show rain in mm.',
+          'Kotak menandai titik data. Warna PM2.5 bukan kategori AQI resmi. Simbol biru menunjukkan curah hujan dalam mm.',
           style: TextStyle(fontSize: 10, color: Colors.blueGrey),
         ),
       ),
       if (samples.isEmpty)
         const Padding(
           padding: EdgeInsets.all(12),
-          child: Text('Loading route samples…'),
+          child: Text('Memuat kondisi rute…'),
         ),
-      for (final sample in samples)
-        Container(
-          key: ValueKey('sample-card-${sample.id}'),
-          margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: sample.solidAqiColor.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: sample.solidAqiColor.withValues(alpha: 0.4),
-            ),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(width: 5, height: 50, color: sample.solidAqiColor),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      sample.name,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 12,
-                      ),
-                    ),
-                    Text(
-                      sample.mapLabel
-                          .split('\n')
-                          .first
-                          .replaceFirst('${sample.name} · ', ''),
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                    Text(
-                      sample.colorBandLabel,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: sample.solidAqiColor,
-                      ),
-                    ),
-                    Text(
-                      sample.mapLabel.split('\n').last,
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                    Text(
-                      '${sample.conditions?.airQuality.source ?? 'Unavailable'} · ${sample.conditions?.weather.source ?? 'Unavailable'}',
-                      style: const TextStyle(
-                        fontSize: 10,
-                        color: Colors.blueGrey,
-                      ),
-                    ),
-                    Material(
-                      type: MaterialType.transparency,
-                      child: ExpansionTile(
-                        title: const Text(
-                          'Source & timestamps',
-                          style: TextStyle(fontSize: 10),
-                        ),
-                        tilePadding: EdgeInsets.zero,
-                        dense: true,
-                        children: [
-                          Text(
-                            sample.healthAdvisory,
-                            style: const TextStyle(fontSize: 10),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+      for (final sample in samples) _RouteSampleCard(sample: sample),
     ],
   );
 }
+
+class _RouteSampleCard extends StatelessWidget {
+  const _RouteSampleCard({required this.sample});
+  final EnvironmentalZone sample;
+
+  @override
+  Widget build(BuildContext context) {
+    final conditions = sample.conditions?.agedAt(DateTime.now());
+    final weather = conditions?.weather;
+    final aqi = sample.usAqi?.round();
+    final temperature = weather?.number('temperature_c')?.round();
+    final rainfall = sample.rainfallMm;
+    final (weatherLabel, icon) = weatherPresentation(
+      code: weather?.number('weather_code')?.toInt(),
+      symbol: weather?.data?['weather_symbol'] as String?,
+      description:
+          sample.weatherDescription ?? weather?.data?['description'] as String?,
+    );
+
+    return Container(
+      key: ValueKey('sample-card-${sample.id}'),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 6, 6, 12),
+      decoration: BoxDecoration(
+        color: sample.solidAqiColor.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: sample.solidAqiColor.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.place_outlined, size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  sample.name,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                  ),
+                ),
+              ),
+              SourceInfoButton(
+                title: 'Sumber untuk ${sample.name}',
+                details: conditions?.sourceDetails ?? sample.healthAdvisory,
+                compact: true,
+              ),
+            ],
+          ),
+          _SampleReading(
+            icon: Icons.air_rounded,
+            label: 'Kualitas udara',
+            value: aqi == null
+                ? 'AQI tidak tersedia'
+                : 'AQI AS $aqi · ${sample.colorBandLabel}${conditions?.aqiSignal.kind == 'calculated_index' ? ' · perkiraan NowCast' : ''}',
+            stale: aqi != null && conditions?.aqiSignal.isStale == true,
+          ),
+          if (sample.pm25 != null) ...[
+            const SizedBox(height: 2),
+            _readingLabel(
+              'PM2.5 ${sample.pm25!.toStringAsFixed(1)} µg/m³',
+              stale: conditions?.airQuality.isStale == true,
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 14,
+            runSpacing: 8,
+            children: [
+              _SampleReading(
+                icon: icon,
+                label: weather?.kind == 'provider_forecast'
+                    ? 'Prakiraan cuaca'
+                    : 'Cuaca',
+                value: weatherLabel,
+                stale: weather?.isStale == true,
+              ),
+              _SampleReading(
+                icon: Icons.thermostat_rounded,
+                label: 'Suhu',
+                value: temperature == null
+                    ? 'Tidak tersedia'
+                    : '$temperature°C',
+                stale: weather?.isStale == true,
+              ),
+              _SampleReading(
+                icon: Icons.water_drop_outlined,
+                label: 'Hujan',
+                value: rainfall == null
+                    ? 'Tidak tersedia'
+                    : '${rainfall.toStringAsFixed(1)} mm',
+                stale: weather?.isStale == true,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SampleReading extends StatelessWidget {
+  const _SampleReading({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.stale,
+  });
+
+  final IconData icon;
+  final String label, value;
+  final bool stale;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      WeatherIcon(icon, size: 19, color: const Color(0xFF475569)),
+      const SizedBox(width: 6),
+      Flexible(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _readingLabel(label, stale: stale),
+            Text(
+              value,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+}
+
+Widget _readingLabel(String label, {required bool stale}) => Text.rich(
+  TextSpan(
+    text: label,
+    style: const TextStyle(fontSize: 12, color: Color(0xFF475569)),
+    children: [
+      if (stale)
+        const TextSpan(
+          text: ' · data lama',
+          style: TextStyle(fontSize: 10, color: Color(0xFF64748B)),
+        ),
+    ],
+  ),
+);
