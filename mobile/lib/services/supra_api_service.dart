@@ -47,6 +47,12 @@ class SupraService extends ChangeNotifier {
   final List<AppNotification> _notifications = [];
   List<AppNotification> get notifications =>
       List.unmodifiable(_notifications.where(_preferences.allowsNotification));
+  final List<SavedPlace> _savedPlaces = [];
+  List<SavedPlace> get savedPlaces => List.unmodifiable(_savedPlaces);
+  final List<RoutineTrip> _routines = [];
+  List<RoutineTrip> get routines => List.unmodifiable(_routines);
+  List<RoutineTrip> get enabledRoutines =>
+      List.unmodifiable(_routines.where((r) => r.enabled));
   NotificationPreference _preferences = const NotificationPreference();
   NotificationPreference get preferences => _preferences;
   bool _ready = false;
@@ -106,6 +112,8 @@ class SupraService extends ChangeNotifier {
       _trips.clear();
       _finishedTripIds.clear();
       _notifications.clear();
+      _savedPlaces.clear();
+      _routines.clear();
       _preferences = const NotificationPreference();
       _ready = false;
     }
@@ -171,6 +179,20 @@ class SupraService extends ChangeNotifier {
       await api.request('PUT', '/api/users/$id/preferences', {})
           as Map<String, dynamic>,
     );
+    List<SavedPlace>? loadedPlaces;
+    List<RoutineTrip>? loadedRoutines;
+    try {
+      final rawPlaces = await api.request('GET', '/api/places') as List;
+      loadedPlaces = rawPlaces
+          .map((v) => SavedPlace.fromJson(v as Map<String, dynamic>))
+          .toList();
+      final rawRoutines = await api.request('GET', '/api/routines') as List;
+      loadedRoutines = rawRoutines
+          .map((v) => RoutineTrip.fromJson(v as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      // Best-effort prefetch; commutes screen can still load on demand.
+    }
     _requireSameUser(id);
     _trips
       ..clear()
@@ -179,6 +201,16 @@ class SupraService extends ChangeNotifier {
     _notifications
       ..clear()
       ..addAll(alerts);
+    if (loadedPlaces != null) {
+      _savedPlaces
+        ..clear()
+        ..addAll(loadedPlaces);
+    }
+    if (loadedRoutines != null) {
+      _routines
+        ..clear()
+        ..addAll(loadedRoutines);
+    }
     _preferences = prefs;
     _ready = true;
     notifyListeners();
@@ -384,9 +416,14 @@ class SupraService extends ChangeNotifier {
   Future<List<SavedPlace>> getSavedPlaces() => _withApi((api, id) async {
     final values = await api.request('GET', '/api/places') as List;
     _requireSameUser(id);
-    return values
+    final loaded = values
         .map((v) => SavedPlace.fromJson(v as Map<String, dynamic>))
         .toList();
+    _savedPlaces
+      ..clear()
+      ..addAll(loaded);
+    notifyListeners();
+    return savedPlaces;
   });
   Future<void> savePlace({
     String? placeId,
@@ -394,41 +431,71 @@ class SupraService extends ChangeNotifier {
     required String kind,
     required LatLng point,
   }) => _withApi((api, id) async {
-    await api.request(
-      placeId == null ? 'POST' : 'PUT',
-      placeId == null ? '/api/places' : '/api/places/$placeId',
-      {
-        'label': label.trim(),
-        'kind': kind,
-        'latitude': point.latitude,
-        'longitude': point.longitude,
-      },
+    final saved = SavedPlace.fromJson(
+      await api.request(
+        placeId == null ? 'POST' : 'PUT',
+        placeId == null ? '/api/places' : '/api/places/$placeId',
+        {
+          'label': label.trim(),
+          'kind': kind,
+          'latitude': point.latitude,
+          'longitude': point.longitude,
+        },
+      ) as Map<String, dynamic>,
     );
     _requireSameUser(id);
+    final idx = _savedPlaces.indexWhere((p) => p.id == saved.id);
+    if (idx >= 0) {
+      _savedPlaces[idx] = saved;
+    } else {
+      _savedPlaces.add(saved);
+    }
+    notifyListeners();
   });
   Future<void> deletePlace(String placeId) => _withApi((api, id) async {
     await api.request('DELETE', '/api/places/$placeId');
     _requireSameUser(id);
+    _savedPlaces.removeWhere((p) => p.id == placeId);
+    _routines.removeWhere(
+      (r) => r.originId == placeId || r.destinationId == placeId,
+    );
+    notifyListeners();
   });
   Future<List<RoutineTrip>> getRoutines() => _withApi((api, id) async {
     final values = await api.request('GET', '/api/routines') as List;
     _requireSameUser(id);
-    return values
+    final loaded = values
         .map((v) => RoutineTrip.fromJson(v as Map<String, dynamic>))
         .toList();
+    _routines
+      ..clear()
+      ..addAll(loaded);
+    notifyListeners();
+    return routines;
   });
   Future<void> saveRoutine(Map<String, dynamic> payload, {String? routineId}) =>
       _withApi((api, id) async {
-        await api.request(
-          routineId == null ? 'POST' : 'PUT',
-          routineId == null ? '/api/routines' : '/api/routines/$routineId',
-          payload,
+        final saved = RoutineTrip.fromJson(
+          await api.request(
+            routineId == null ? 'POST' : 'PUT',
+            routineId == null ? '/api/routines' : '/api/routines/$routineId',
+            payload,
+          ) as Map<String, dynamic>,
         );
         _requireSameUser(id);
+        final idx = _routines.indexWhere((r) => r.id == saved.id);
+        if (idx >= 0) {
+          _routines[idx] = saved;
+        } else {
+          _routines.add(saved);
+        }
+        notifyListeners();
       });
   Future<void> deleteRoutine(String routineId) => _withApi((api, id) async {
     await api.request('DELETE', '/api/routines/$routineId');
     _requireSameUser(id);
+    _routines.removeWhere((r) => r.id == routineId);
+    notifyListeners();
   });
   Future<Map<String, dynamic>> planMobility(
     LatLng start,
@@ -603,6 +670,20 @@ class SupraService extends ChangeNotifier {
     _trips
       ..clear()
       ..addAll(trips);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setCommutesForTesting({
+    List<SavedPlace> places = const [],
+    List<RoutineTrip> routines = const [],
+  }) {
+    _savedPlaces
+      ..clear()
+      ..addAll(places);
+    _routines
+      ..clear()
+      ..addAll(routines);
     notifyListeners();
   }
 

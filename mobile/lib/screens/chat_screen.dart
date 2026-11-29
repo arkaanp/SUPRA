@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../models/chat_message.dart';
 import '../services/ai_assistant_service.dart';
+import '../services/supra_api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/chat_bubble.dart';
 
-/// The Agent 1 Conversational Trip-Forecast & Eco Assistant screen.
+/// Conversational commute & environmental assistant screen.
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key});
 
@@ -18,17 +20,18 @@ class _ChatScreenState extends State<ChatScreen> {
   final FocusNode _focusNode = FocusNode();
 
   final List<String> _quickPrompts = const [
-    '🌤️ Kualitas udara hari ini',
-    '🚗 Jam terbaik berangkat ke SCBD',
-    '🌧️ Apakah sore ini akan hujan di Jakarta?',
-    '😷 Apakah saya perlu pakai masker hari ini?',
-    '🚇 Rekomendasi rute menghindari genangan air',
+    '🌤️ Air quality right now',
+    '🚗 Best time to leave for SCBD',
+    '🌧️ Will it rain this afternoon?',
+    '😷 Do I need a mask today?',
+    '🚇 Best route to avoid heavy rain',
   ];
 
   @override
   void initState() {
     super.initState();
     AiAssistantService.instance.addListener(_selectionChanged);
+    SupraService.instance.addListener(_selectionChanged);
   }
 
   void _selectionChanged() {
@@ -41,6 +44,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     AiAssistantService.instance.removeListener(_selectionChanged);
+    SupraService.instance.removeListener(_selectionChanged);
     _textController.dispose();
     _scrollController.dispose();
     _focusNode.dispose();
@@ -94,17 +98,17 @@ class _ChatScreenState extends State<ChatScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text(
-          'Hapus Riwayat Chat?',
+          'Clear chat history?',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
         ),
         content: const Text(
-          'Seluruh pesan dalam sesi ini akan dihapus dan kembali ke percakapan awal.',
+          'All messages in this session will be cleared.',
           style: TextStyle(fontSize: 13),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
+            child: const Text('Cancel'),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -115,7 +119,7 @@ class _ChatScreenState extends State<ChatScreen> {
               Navigator.pop(ctx);
               AiAssistantService.instance.clearHistory();
             },
-            child: const Text('Hapus'),
+            child: const Text('Clear'),
           ),
         ],
       ),
@@ -175,12 +179,16 @@ class _ChatScreenState extends State<ChatScreen> {
                         ),
                       ),
                       const SizedBox(width: 5),
-                      const Text(
-                        'Agent 1 • Commute & Eco Advisor',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: SupraTheme.textSecondary,
+                      const Flexible(
+                        child: Text(
+                          'Commute & Environmental Advisor',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: SupraTheme.textSecondary,
+                          ),
                         ),
                       ),
                     ],
@@ -191,17 +199,17 @@ class _ChatScreenState extends State<ChatScreen> {
           ],
         ),
         actions: [
-          // Key Configuration Button
+          // Connection info button
           IconButton(
             icon: const Icon(Icons.info_outline, size: 20),
-            tooltip: 'Assistant connection',
+            tooltip: 'How SUPRA Assistant works',
             color: SupraTheme.brand,
             onPressed: () => _showConnectionInfo(context),
           ),
-          // Clear Chat History Button
+          // Clear chat history button
           IconButton(
             icon: const Icon(Icons.delete_sweep_outlined, size: 20),
-            tooltip: 'Hapus Chat',
+            tooltip: 'Clear chat',
             color: SupraTheme.textSecondary,
             onPressed: _confirmClearChat,
           ),
@@ -274,7 +282,20 @@ class _ChatScreenState extends State<ChatScreen> {
                   itemCount: messages.length,
                   itemBuilder: (context, index) {
                     final msg = messages[index];
-                    return ChatBubble(key: ValueKey(msg.id), message: msg);
+                    String? retryPrompt;
+                    if (msg.isError && index > 0) {
+                      final prev = messages[index - 1];
+                      if (prev.sender == MessageSender.user) {
+                        retryPrompt = prev.text;
+                      }
+                    }
+                    return ChatBubble(
+                      key: ValueKey(msg.id),
+                      message: msg,
+                      onRetry: retryPrompt == null || assistantService.isLoading
+                          ? null
+                          : () => _handleSend(retryPrompt),
+                    );
                   },
                 );
               },
@@ -346,7 +367,8 @@ class _ChatScreenState extends State<ChatScreen> {
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _handleSend(),
                         decoration: const InputDecoration(
-                          hintText: 'Tanya rute, cuaca, atau polusi udara...',
+                          hintText:
+                              'Ask about routes, weather, or air quality...',
                           hintStyle: TextStyle(
                             fontSize: 13,
                             color: SupraTheme.textSecondary,

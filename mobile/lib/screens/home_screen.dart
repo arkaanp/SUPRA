@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../config/map_config.dart';
+import '../models/commute.dart';
 import '../models/current_conditions.dart';
 import '../models/ml_forecast.dart';
 import '../services/forecast_repository.dart';
@@ -14,7 +15,10 @@ import '../models/trip.dart';
 import '../services/conditions_repository.dart';
 import '../services/supra_api_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/formatters.dart';
 import '../widgets/interactive_location_map.dart';
+import '../widgets/supra_markdown.dart';
+import 'commutes_screen.dart';
 
 /// Hourly forecast data point for the 12-hour combined local forecast.
 class HourlyForecast {
@@ -120,6 +124,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _loadingGeminiInsight = false;
   String? _geminiConditionsInsight;
+  int _geminiGeneration = 0;
   CurrentConditions? _liveConditions;
   int _requestGeneration = 0;
   Timer? _freshnessTimer;
@@ -132,16 +137,18 @@ class _HomeScreenState extends State<HomeScreen> {
     _freshnessTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (mounted) setState(() {});
     });
-    TripHistoryStore.instance.addListener(_onTripHistoryStoreChanged);
+    TripHistoryStore.instance.addListener(_onServiceOrHistoryChanged);
+    SupraService.instance.addListener(_onServiceOrHistoryChanged);
   }
 
-  void _onTripHistoryStoreChanged() {
+  void _onServiceOrHistoryChanged() {
     if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    TripHistoryStore.instance.removeListener(_onTripHistoryStoreChanged);
+    TripHistoryStore.instance.removeListener(_onServiceOrHistoryChanged);
+    SupraService.instance.removeListener(_onServiceOrHistoryChanged);
     _hourlyScrollController.dispose();
     _freshnessTimer?.cancel();
     super.dispose();
@@ -157,7 +164,11 @@ class _HomeScreenState extends State<HomeScreen> {
       ]);
     }
     if (_showMlPredictions) unawaited(_refreshForecast(refresh: true));
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _geminiConditionsInsight = null;
+      _geminiGeneration++;
+    });
     try {
       final conditions =
           await (widget.conditions ?? ConditionsRepository.instance).at(
@@ -179,7 +190,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _fetchGeminiConditionsInsight() async {
-    if (_loadingGeminiInsight) return;
+    final generation = ++_geminiGeneration;
+    final requestedLocation = _selectedLocation;
+    final locationLabel = _selectedLocationName;
     final snapshot = _liveConditions?.agedAt(DateTime.now());
     final air = snapshot?.airQuality;
     final weather = snapshot?.weather;
@@ -197,10 +210,10 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final response = await SupraService.instance.sendAgentChat(
         message:
-            'Berikan ringkasan singkat (2-3 kalimat) mengenai kondisi udara, cuaca/hujan, dan lalu lintas saat ini di $_selectedLocationName beserta rekomendasi komuter.',
+            'Give a brief commuter summary (1 takeaway sentence + 2 concise bullet points) of current air quality, weather, and traffic in $locationLabel.',
         context: {
-          'current_location': _selectedLocationName,
-          'point': [_selectedLocation.latitude, _selectedLocation.longitude],
+          'current_location': locationLabel,
+          'point': [requestedLocation.latitude, requestedLocation.longitude],
           'aqi': aqi,
           'temperature': temp == null
               ? 'Unavailable'
@@ -210,27 +223,28 @@ class _HomeScreenState extends State<HomeScreen> {
         },
       );
       final reply = response['reply'] as String?;
-      if (mounted && reply != null && reply.trim().isNotEmpty) {
-        setState(
-          () => _geminiConditionsInsight = reply
-              .replaceAll('**', '')
-              .replaceAll('*', '')
-              .trim(),
-        );
+      if (mounted &&
+          generation == _geminiGeneration &&
+          _selectedLocation == requestedLocation &&
+          reply != null &&
+          reply.trim().isNotEmpty) {
+        setState(() => _geminiConditionsInsight = reply.trim());
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted &&
+          generation == _geminiGeneration &&
+          _selectedLocation == requestedLocation) {
         setState(
-          () => _geminiConditionsInsight = 'Conditions summary unavailable. Source readings are shown above.',
+          () => _geminiConditionsInsight =
+              'AI summary unavailable right now. Source readings are shown above.',
         );
       }
     } finally {
-      if (mounted) setState(() => _loadingGeminiInsight = false);
+      if (mounted && generation == _geminiGeneration) {
+        setState(() => _loadingGeminiInsight = false);
+      }
     }
   }
-
-  String _wib(DateTime value) =>
-      '${value.toUtc().add(const Duration(hours: 7)).toIso8601String().substring(0, 16).replaceAll('T', ' ')} WIB';
 
   /// Returns AQI styling and category details.
   (String category, Color badgeBg, Color badgeText, String advisory)
@@ -966,6 +980,148 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _showDataSourcesSheet(CurrentConditions? snapshot) {
+    final air = snapshot?.airQuality;
+    final weather = snapshot?.weather;
+    final traffic = snapshot?.traffic;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFCBD5E1),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  const Icon(Icons.sensors_rounded, color: SupraTheme.brand),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Data Sources & Freshness',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: SupraTheme.onSurface,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (_showMlPredictions) ...[
+                _sourceDetailRow(
+                  'Forecast model',
+                  _mlForecast == null
+                      ? 'Unavailable'
+                      : '${_mlForecast!.modelId} (${_mlForecast!.attribution})',
+                ),
+                if (_mlForecast != null)
+                  _sourceDetailRow(
+                    'Inputs through',
+                    SupraFormatters.wibDateTime(_mlForecast!.inputThrough),
+                  ),
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text(
+                    'PyTorch forecasts are experimental regional estimates for AQI, rain, and temperature. Traffic ML is unavailable.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: SupraTheme.textSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ] else ...[
+                _sourceDetailRow(
+                  'Air quality',
+                  air == null
+                      ? 'No reading yet'
+                      : '${SupraFormatters.providerName(air.source)} · ${air.status}${air.validAt == null ? '' : ' · ${SupraFormatters.wibDateTime(air.validAt!)}'}',
+                ),
+                _sourceDetailRow(
+                  'Weather & rain',
+                  weather == null
+                      ? 'No reading yet'
+                      : '${SupraFormatters.providerName(weather.source)} · ${weather.status}${weather.validAt == null ? '' : ' · ${SupraFormatters.wibDateTime(weather.validAt!)}'}',
+                ),
+                _sourceDetailRow(
+                  'Traffic',
+                  traffic == null
+                      ? 'No reading yet'
+                      : '${SupraFormatters.providerName(traffic.source)} · ${traffic.status}',
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text(
+                    'Readings represent the nearest station or point model around the selected area, not whole-city coverage.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: SupraTheme.textSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _sourceDetailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 108,
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: SupraTheme.onSurface,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(
+                fontSize: 12.5,
+                color: SupraTheme.textSecondary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final service = SupraService.instance;
@@ -1053,7 +1209,7 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 12),
 
               // -------------------------------------------------------------
-              // 1B. STALE / ML PREDICTION MODE SWITCHER BAR
+              // 1B. LIVE / PYTORCH FORECAST MODE SWITCHER BAR
               // -------------------------------------------------------------
               Container(
                 padding: const EdgeInsets.symmetric(
@@ -1070,21 +1226,35 @@ class _HomeScreenState extends State<HomeScreen> {
                     Icon(
                       _showMlPredictions
                           ? Icons.psychology_rounded
-                          : Icons.history_toggle_off_rounded,
+                          : Icons.sensors_rounded,
                       size: 18,
                       color: SupraTheme.brand,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        _showMlPredictions
-                            ? 'Mode Indikator: Prediksi PyTorch (Hujan, AQI & Suhu)'
-                            : 'Mode Indikator: Data Stale / Terakhir Tersimpan',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF0F172A),
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _showMlPredictions
+                                ? 'PyTorch Forecast Mode'
+                                : 'Live / Latest Conditions',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
+                          Text(
+                            _showMlPredictions
+                                ? 'Predicted AQI, rain & temperature'
+                                : 'Toggle on for 12-hour PyTorch forecast',
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              color: SupraTheme.textSecondary,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     SizedBox(
@@ -1121,16 +1291,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 advisory: _showMlPredictions
                     ? (mlHour == null
                           ? (_forecastError ?? 'Loading PyTorch forecast…')
-                          : 'PyTorch forecast for ${_wib(mlHour.targetTime)}. Experimental regional estimate.')
+                          : 'Forecast for ${SupraFormatters.wibClock(mlHour.targetTime)} · Experimental estimate')
                     : air?.isStale == true
-                    ? 'Last-known reading — not current. ${effectiveAqiMeta.$4}'
+                    ? 'Last-known reading. ${effectiveAqiMeta.$4}'
                     : effectiveAqiMeta.$4,
                 sourceLabel: _showMlPredictions
                     ? (_mlForecast == null
                           ? 'PyTorch model unavailable'
-                          : '${_mlForecast!.modelId}\n${_mlForecast!.attribution}\nInputs through ${_wib(_mlForecast!.inputThrough)}')
-                    : '${displayedAqi == null ? "PM2.5 µg/m³" : "US AQI"} · ${air?.source ?? "No source yet"}'
-                          '${air?.validAt == null ? "" : "\nObserved ${_wib(air!.validAt!)}"}',
+                          : 'PyTorch · ${_mlForecast!.modelId}')
+                    : '${displayedAqi == null ? "PM2.5 µg/m³" : "US AQI"} · ${SupraFormatters.providerName(air?.source)}'
+                          '${air?.validAt == null ? "" : " · Observed ${SupraFormatters.wibClock(air!.validAt!)}"}',
+                onSourcesTap: () => _showDataSourcesSheet(snapshot),
                 weatherLabel: weatherLabel,
                 rainValue: rainValue,
                 trafficValue: trafficValue,
@@ -1152,7 +1323,7 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 14),
 
               // -------------------------------------------------------------
-              // 2B. GEMINI AI CONDITIONS SUMMARY CARD
+              // 2B. AI CONDITIONS SUMMARY CARD
               // -------------------------------------------------------------
               _buildGeminiConditionsCard(),
 
@@ -1163,7 +1334,14 @@ class _HomeScreenState extends State<HomeScreen> {
               // -------------------------------------------------------------
               _buildNextFewHoursSection(forecastItems),
 
-              const SizedBox(height: 24),
+              const SizedBox(height: 22),
+
+              // -------------------------------------------------------------
+              // 3B. SAVED COMMUTE ROUTINES (SYS-03)
+              // -------------------------------------------------------------
+              _buildSavedRoutinesSection(service),
+
+              const SizedBox(height: 22),
 
               // -------------------------------------------------------------
               // 4. RECENT TRIPS SUMMARY (TAP TO SHOW IN TRIP PLANNER)
@@ -1213,7 +1391,7 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Analisis Kondisi Gemini AI',
+                  'AI Conditions Summary',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
@@ -1236,11 +1414,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       )
                     : const Icon(Icons.refresh_rounded, size: 14),
                 label: Text(
-                  _geminiConditionsInsight == null
-                      ? 'Baca Kondisi'
-                      : 'Perbarui',
+                  _geminiConditionsInsight == null ? 'Summarize' : 'Refresh',
                   style: const TextStyle(
-                    fontSize: 11,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -1253,15 +1429,17 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           const SizedBox(height: 6),
-          Text(
-            _geminiConditionsInsight ??
-                'Ketuk "Baca Kondisi" agar Gemini menganalisis data kualitas udara (AQI/PM2.5), curah hujan, suhu, dan lalu lintas terkini/stale di $_selectedLocationName.',
-            style: const TextStyle(
-              fontSize: 12,
-              height: 1.4,
-              color: Color(0xFF475569),
+          if (_geminiConditionsInsight != null)
+            SupraMarkdownBody(text: _geminiConditionsInsight!, fontSize: 12.5)
+          else
+            Text(
+              'Tap "Summarize" for a concise commute briefing for $_selectedLocationName.',
+              style: const TextStyle(
+                fontSize: 12,
+                height: 1.4,
+                color: Color(0xFF475569),
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -1445,6 +1623,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required String trafficValue,
     required String tempValue,
     required String sourceLabel,
+    required VoidCallback onSourcesTap,
     required String trafficLabel,
     required String tempLabel,
   }) {
@@ -1617,15 +1796,34 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                             const SizedBox(height: 4),
 
-                            // Bottom: Source
-                            Text(
-                              sourceLabel,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10.0,
-                                fontWeight: FontWeight.w500,
-                                color: Colors.white.withValues(alpha: 0.78),
+                            // Bottom: Compact 1-line Source with tap-to-inspect details
+                            InkWell(
+                              onTap: onSourcesTap,
+                              borderRadius: BorderRadius.circular(6),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      sourceLabel,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: Colors.white.withValues(
+                                          alpha: 0.85,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 12,
+                                    color: Colors.white.withValues(alpha: 0.8),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
@@ -1855,11 +2053,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   icon: Icons.chevron_left_rounded,
                   tooltip: 'Scroll left',
                   onTap: () {
+                    if (!_hourlyScrollController.hasClients) return;
                     final target = (_hourlyScrollController.offset - 192).clamp(
                       0.0,
-                      _hourlyScrollController.hasClients
-                          ? _hourlyScrollController.position.maxScrollExtent
-                          : 1000.0,
+                      _hourlyScrollController.position.maxScrollExtent,
                     );
                     _hourlyScrollController.animateTo(
                       target,
@@ -1873,11 +2070,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   icon: Icons.chevron_right_rounded,
                   tooltip: 'Scroll right',
                   onTap: () {
+                    if (!_hourlyScrollController.hasClients) return;
                     final target = (_hourlyScrollController.offset + 192).clamp(
                       0.0,
-                      _hourlyScrollController.hasClients
-                          ? _hourlyScrollController.position.maxScrollExtent
-                          : 1000.0,
+                      _hourlyScrollController.position.maxScrollExtent,
                     );
                     _hourlyScrollController.animateTo(
                       target,
@@ -1887,44 +2083,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   },
                 ),
               ],
-            ),
-          ],
-        ),
-
-        const SizedBox(height: 8),
-
-        // User Toggle for ML Predictions on Home Screen
-        Row(
-          children: [
-            FilterChip(
-              selected: _showMlPredictions,
-              label: Text(
-                _showMlPredictions
-                    ? 'Prediksi ML: Aktif'
-                    : 'Tampilkan Prediksi ML',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: _showMlPredictions
-                      ? Colors.white
-                      : const Color(0xFF0F172A),
-                ),
-              ),
-              avatar: Icon(
-                Icons.psychology_rounded,
-                size: 16,
-                color: _showMlPredictions ? Colors.white : SupraTheme.brand,
-              ),
-              selectedColor: SupraTheme.brand,
-              checkmarkColor: Colors.white,
-              backgroundColor: Colors.white,
-              side: BorderSide(
-                color: _showMlPredictions
-                    ? SupraTheme.brand
-                    : const Color(0xFFCBD5E1),
-              ),
-              visualDensity: VisualDensity.compact,
-              onSelected: _toggleMl,
             ),
           ],
         ),
@@ -1942,7 +2100,7 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
           child: SizedBox(
-            height: 178,
+            height: 186,
             child: ListView.separated(
               controller: _hourlyScrollController,
               scrollDirection: Axis.horizontal,
@@ -2067,24 +2225,219 @@ class _HomeScreenState extends State<HomeScreen> {
     required String tooltip,
     required VoidCallback onTap,
   }) {
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(10),
-      elevation: 1,
-      child: InkWell(
-        onTap: onTap,
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.white,
         borderRadius: BorderRadius.circular(10),
-        child: Container(
-          width: 30,
-          height: 30,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
+        elevation: 1,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            width: 30,
+            height: 30,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Icon(icon, size: 20, color: const Color(0xFF475569)),
           ),
-          child: Icon(icon, size: 20, color: const Color(0xFF475569)),
         ),
       ),
+    );
+  }
+
+  /// 3B. Saved Commute Routines shortcut section on Home (SYS-03).
+  Widget _buildSavedRoutinesSection(SupraService service) {
+    final routines = service.enabledRoutines;
+    final places = service.savedPlaces;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Commute routines',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: Color(0xFF0F172A),
+              ),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => CommutesScreen(
+                      onPlan: (origin, destination, mode) {
+                        widget.onNavigateToTrip?.call(
+                          Trip(
+                            id: 'routine-plan',
+                            userId: service.currentUser?.id ?? '',
+                            name: '${origin.label} → ${destination.label}',
+                            startLocation: origin.label,
+                            destination: destination.label,
+                            plannedDeparture: DateTime.now(),
+                            startPoint: origin.point,
+                            destPoint: destination.point,
+                            transportMode: mode,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                );
+              },
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+              child: Text(routines.isEmpty ? 'Set up' : 'Manage'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        if (routines.isEmpty)
+          InkWell(
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const CommutesScreen()),
+            ),
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: SupraTheme.brand.withValues(alpha: 0.1),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.schedule_rounded,
+                      size: 18,
+                      color: SupraTheme.brand,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Automate daily commute alerts',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                        Text(
+                          'Save Home & Work routines for proactive rain and AQI checks.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: Color(0xFF64748B),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(
+                    Icons.chevron_right,
+                    size: 18,
+                    color: Color(0xFF94A3B8),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          Column(
+            children: routines.take(3).map((r) {
+              SavedPlace? origin;
+              SavedPlace? dest;
+              for (final p in places) {
+                if (p.id == r.originId) origin = p;
+                if (p.id == r.destinationId) dest = p;
+              }
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Material(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  child: ListTile(
+                    dense: true,
+                    leading: Container(
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                        color: SupraTheme.brand.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.alarm_on_rounded,
+                        size: 18,
+                        color: SupraTheme.brand,
+                      ),
+                    ),
+                    title: Text(
+                      r.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '${r.departureLabel} WIB · ${SupraFormatters.weekdaySummary(r.weekdays)} · ${SupraFormatters.modeName(r.mode)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    trailing: origin != null && dest != null
+                        ? TextButton(
+                            onPressed: () {
+                              widget.onNavigateToTrip?.call(
+                                Trip(
+                                  id: r.id,
+                                  userId: service.currentUser?.id ?? '',
+                                  name: r.label,
+                                  startLocation: origin!.label,
+                                  destination: dest!.label,
+                                  plannedDeparture: DateTime.now(),
+                                  startPoint: origin.point,
+                                  destPoint: dest.point,
+                                  transportMode: r.mode,
+                                ),
+                              );
+                            },
+                            child: const Text('Plan'),
+                          )
+                        : const Icon(Icons.chevron_right, size: 18),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const CommutesScreen(),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+      ],
     );
   }
 

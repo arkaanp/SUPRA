@@ -207,145 +207,190 @@ class RoutePlannerView extends StatelessWidget {
           ],
         ),
 
-        const SizedBox(height: 12),
-        Text(
-          selectedOption.provenanceLabel,
-          style: const TextStyle(fontSize: 11, color: SupraTheme.textSecondary),
+        const SizedBox(height: 8),
+        Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            dense: true,
+            tilePadding: EdgeInsets.zero,
+            visualDensity: VisualDensity.compact,
+            leading: const Icon(
+              Icons.sensors_outlined,
+              size: 15,
+              color: SupraTheme.textSecondary,
+            ),
+            title: Text(
+              'Data sources · ${selectedOption.compactSourcesLabel}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: SupraTheme.textSecondary,
+              ),
+            ),
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: SupraTheme.divider),
+                ),
+                child: Text(
+                  selectedOption.provenanceLabel,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    height: 1.4,
+                    color: SupraTheme.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
 
         // 4. Contextual Health Advisory & Protective Measures Card
-        Card(
-          elevation: 0,
-          color:
-              selectedOption.mode == TransportMode.motorcycle &&
-                  (selectedOption.pm25UgM3 ?? -1) >= 35.0
-              ? const Color(0xFFFFFBEB)
-              : const Color(0xFFF8FAFC),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(
-              color:
-                  selectedOption.mode == TransportMode.motorcycle &&
-                      (selectedOption.pm25UgM3 ?? -1) >= 35.0
-                  ? const Color(0xFFFDE68A)
-                  : SupraTheme.divider,
+        if (selectedOption.identifiedRisks.isNotEmpty ||
+            selectedOption.protectiveMeasures.isNotEmpty)
+          Card(
+            elevation: 0,
+            color:
+                selectedOption.mode == TransportMode.motorcycle &&
+                    (selectedOption.pm25UgM3 ?? -1) >= 35.0
+                ? const Color(0xFFFFFBEB)
+                : const Color(0xFFF8FAFC),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(
+                color:
+                    selectedOption.mode == TransportMode.motorcycle &&
+                        (selectedOption.pm25UgM3 ?? -1) >= 35.0
+                    ? const Color(0xFFFDE68A)
+                    : SupraTheme.divider,
+              ),
             ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      selectedOption.mode == TransportMode.motorcycle
-                          ? Icons.health_and_safety_outlined
-                          : Icons.shield_outlined,
-                      size: 18,
-                      color:
-                          selectedOption.mode == TransportMode.motorcycle &&
-                              (selectedOption.pm25UgM3 ?? -1) >= 35.0
-                          ? const Color(0xFFB45309)
-                          : SupraTheme.brand,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        '${selectedOption.mode.displayName} Health & Safety Advisory',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 12,
-                          color:
-                              selectedOption.mode == TransportMode.motorcycle &&
-                                  (selectedOption.pm25UgM3 ?? -1) >= 35.0
-                              ? const Color(0xFF92400E)
-                              : SupraTheme.onSurface,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        selectedOption.mode == TransportMode.motorcycle
+                            ? Icons.health_and_safety_outlined
+                            : Icons.shield_outlined,
+                        size: 18,
+                        color:
+                            selectedOption.mode == TransportMode.motorcycle &&
+                                (selectedOption.pm25UgM3 ?? -1) >= 35.0
+                            ? const Color(0xFFB45309)
+                            : SupraTheme.brand,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '${selectedOption.mode.displayName} Health & Safety Advisory',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                            color:
+                                selectedOption.mode ==
+                                        TransportMode.motorcycle &&
+                                    (selectedOption.pm25UgM3 ?? -1) >= 35.0
+                                ? const Color(0xFF92400E)
+                                : SupraTheme.onSurface,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-
-                // Identified Environmental & Traffic Risks
-                if (selectedOption.identifiedRisks.isNotEmpty) ...[
-                  const Text(
-                    'Identified Risks:',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF991B1B),
-                    ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  for (final risk in selectedOption.identifiedRisks)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 3),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            '• ',
-                            style: TextStyle(
-                              color: Color(0xFF991B1B),
-                              fontSize: 11,
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              risk,
-                              style: const TextStyle(
+                  const SizedBox(height: 8),
+
+                  // Identified Environmental & Traffic Risks
+                  if (selectedOption.identifiedRisks.isNotEmpty) ...[
+                    const Text(
+                      'Identified Risks:',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF991B1B),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    for (final risk in selectedOption.identifiedRisks)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '• ',
+                              style: TextStyle(
+                                color: Color(0xFF991B1B),
                                 fontSize: 11,
-                                color: Color(0xFF475569),
                               ),
                             ),
-                          ),
-                        ],
+                            Expanded(
+                              child: Text(
+                                risk,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Color(0xFF475569),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (selectedOption.protectiveMeasures.isNotEmpty)
+                      const SizedBox(height: 6),
+                  ],
+
+                  // Required / Recommended Protective Measures
+                  if (selectedOption.protectiveMeasures.isNotEmpty) ...[
+                    const Text(
+                      'Recommended Protective Measures:',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: SupraTheme.brandDark,
                       ),
                     ),
-                  const SizedBox(height: 6),
-                ],
-
-                // Required / Recommended Protective Measures
-                const Text(
-                  'Recommended Protective Measures:',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: SupraTheme.brandDark,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                for (final measure in selectedOption.protectiveMeasures)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(
-                          Icons.check_circle,
-                          color: SupraTheme.brand,
-                          size: 14,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            measure,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: SupraTheme.onSurface,
+                    const SizedBox(height: 4),
+                    for (final measure in selectedOption.protectiveMeasures)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(
+                              Icons.check_circle,
+                              color: SupraTheme.brand,
+                              size: 14,
                             ),
-                          ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                measure,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: SupraTheme.onSurface,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
-              ],
+                      ),
+                  ],
+                ],
+              ),
             ),
           ),
-        ),
 
         // 5. Road Steps Corridor (OSRM Road Names)
         if (selectedOption.turnSteps.isNotEmpty) ...[

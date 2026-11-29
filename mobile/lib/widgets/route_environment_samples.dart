@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/environmental_zone.dart';
+import '../utils/formatters.dart';
 
 /// Compact sample footprint; the detailed reading lives in the route sheet.
 class EnvironmentalSampleMarker extends StatelessWidget {
@@ -56,8 +57,13 @@ class EnvironmentalSampleMarker extends StatelessWidget {
 
 /// Placed after transport cards inside their existing scroll view.
 class RouteEnvironmentSamples extends StatelessWidget {
-  const RouteEnvironmentSamples({super.key, required this.samples});
+  const RouteEnvironmentSamples({
+    super.key,
+    required this.samples,
+    this.loading = false,
+  });
   final List<EnvironmentalZone> samples;
+  final bool loading;
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -92,14 +98,19 @@ class RouteEnvironmentSamples extends StatelessWidget {
       const Padding(
         padding: EdgeInsets.symmetric(vertical: 6),
         child: Text(
-          'Squares mark samples. PM2.5 color bands are not an official AQI. Blue symbols show rain in mm.',
-          style: TextStyle(fontSize: 10, color: Colors.blueGrey),
+          'Point samples along your route. Blue drops show rainfall (mm).',
+          style: TextStyle(fontSize: 10.5, color: Colors.blueGrey),
         ),
       ),
       if (samples.isEmpty)
-        const Padding(
-          padding: EdgeInsets.all(12),
-          child: Text('Loading route samples…'),
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            loading
+                ? 'Loading route samples…'
+                : 'No route environmental samples available.',
+            style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+          ),
         ),
       for (final sample in samples)
         Container(
@@ -122,52 +133,57 @@ class RouteEnvironmentSamples extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      sample.name,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 12,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            sample.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          sample.colorBandLabel,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: sample.solidAqiColor,
+                          ),
+                        ),
+                      ],
                     ),
+                    const SizedBox(height: 2),
                     Text(
-                      sample.mapLabel
-                          .split('\n')
-                          .first
-                          .replaceFirst('${sample.name} · ', ''),
+                      '${sample.mapLabel.split('\n').first.replaceFirst('${sample.name} · ', '')} · ${sample.mapLabel.split('\n').last}',
                       style: const TextStyle(fontSize: 11),
-                    ),
-                    Text(
-                      sample.colorBandLabel,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: sample.solidAqiColor,
-                      ),
-                    ),
-                    Text(
-                      sample.mapLabel.split('\n').last,
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                    Text(
-                      '${sample.conditions?.airQuality.source ?? 'Unavailable'} · ${sample.conditions?.weather.source ?? 'Unavailable'}',
-                      style: const TextStyle(
-                        fontSize: 10,
-                        color: Colors.blueGrey,
-                      ),
                     ),
                     Material(
                       type: MaterialType.transparency,
                       child: ExpansionTile(
-                        title: const Text(
-                          'Source & timestamps',
-                          style: TextStyle(fontSize: 10),
+                        title: Text(
+                          'Sources: ${SupraFormatters.providerName(sample.conditions?.airQuality.source)} · ${SupraFormatters.providerName(sample.conditions?.weather.source)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: Colors.blueGrey,
+                          ),
                         ),
                         tilePadding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
                         dense: true,
                         children: [
                           Text(
                             sample.healthAdvisory,
-                            style: const TextStyle(fontSize: 10),
+                            style: const TextStyle(
+                              fontSize: 10,
+                              color: Colors.blueGrey,
+                            ),
                           ),
                         ],
                       ),

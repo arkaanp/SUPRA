@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/map_config.dart';
 import '../models/chat_message.dart';
 import '../models/trip.dart';
+import '../utils/formatters.dart';
 import 'supra_api_service.dart';
 
 class ChatEnvironmentalContext {
@@ -78,9 +79,9 @@ class AiAssistantService extends ChangeNotifier {
   }
 
   String? get selectionLabel => _selectedRoute != null
-      ? '${_selectedRoute!['origin_name']} → ${_selectedRoute!['destination_name']} · ${_selectedRoute!['mode']}'
+      ? '${_selectedRoute!['origin_name']} → ${_selectedRoute!['destination_name']} · ${SupraFormatters.modeName(_selectedRoute!['mode'] as String?)}'
       : _activeTrip != null
-      ? '${_activeTrip!.startLocation} → ${_activeTrip!.destination} · ${_activeTrip!.transportMode}'
+      ? '${_activeTrip!.startLocation} → ${_activeTrip!.destination} · ${SupraFormatters.modeName(_activeTrip!.transportMode)}'
       : _locationName;
   void selectRoute(Map<String, dynamic>? route) {
     _selectedRoute = route;
@@ -98,116 +99,116 @@ class AiAssistantService extends ChangeNotifier {
       id: 'welcome',
       sender: MessageSender.assistant,
       timestamp: DateTime.now(),
-      text: 'Halo! Saya asisten perjalanan SUPRA. Pilih lokasi di Home atau rute di Trip; saya akan membaca sumber kondisi dan prediksi server saat Anda bertanya.',
+      text:
+          'Hi! I\'m **SUPRA Assistant**. Select a location on **Home** or plan a route on **Trip**, then ask me about air quality, rain, traffic, or the best travel mode across Greater Jakarta.',
     ),
   );
 
-  static String? checkScopeGuardrail(String message) {
-    final lower = message.trim().toLowerCase();
-    const refusal =
-        'Maaf, saya adalah asisten perjalanan dan lingkungan **SUPRA** khusus wilayah Jabodetabek. '
-        'Saya hanya dapat membantu menjawab pertanyaan seputar:\n'
-        '• **Kondisi Cuaca & Curah Hujan** (potensi hujan/genangan di koridor perjalanan)\n'
-        '• **Kualitas Udara (AQI & PM2.5)** serta rekomendasi pelindung kesehatan (masker KN95/N95)\n'
-        '• **Kondisi Lalu Lintas & Rekomendasi Rute/Moda Transportasi** (Mobil, Motor, KRL/MRT/LRT/TransJakarta, Jalan Kaki)\n\n'
-        'Silakan tanyakan kondisi rute, cuaca, atau kualitas udara perjalanan Anda di Jabodetabek!';
+  static bool _containsWord(String haystack, String needle) {
+    if (needle.isEmpty) return false;
+    final pattern = RegExp(
+      '(?<![a-zA-Z0-9])${RegExp.escape(needle)}(?![a-zA-Z0-9])',
+    );
+    return pattern.hasMatch(haystack);
+  }
 
-    const outOfScopeKeywords = [
-      'python',
-      'javascript',
-      'typescript',
-      'rust',
-      'java',
-      'c++',
-      'golang',
-      'html',
-      'css',
-      'sql',
-      'coding',
-      'kode program',
-      'buatkan kode',
-      'write code',
-      'algoritma',
-      'function',
-      'script',
-      'resep',
-      'masak',
-      'nasi goreng',
-      'kue',
-      'recipe',
-      'cook',
-      'kuliner',
-      'presiden',
-      'politik',
-      'pemilu',
-      'partai',
-      'menteri',
-      'dpr',
-      'president',
-      'politics',
-      'puisi',
-      'cerpen',
-      'dongeng',
-      'pantun',
-      'poem',
-      'story',
-      'novel',
-      'joke',
-      'lelucon',
-      'tebak-tebakan',
-      'lucu',
-      'humor',
-      'crypto',
-      'bitcoin',
-      'saham',
-      'forex',
-      'investasi',
-      'pinjol',
-      'chord',
-      'lirik',
-      'lyrics',
-      'lagu',
-      'musik',
-      'sinopsis',
-      'film',
-      'movie',
-      'anime',
-      'game',
-      'hitung',
-      'matematika',
-      'integral',
-      'turunan',
-      'faktorial',
-      'persamaan',
-      'perkalian',
-      'pembagian',
-      'sejarah',
-      'history',
-      'biologi',
-      'fisika',
-      'kimia',
-      'astronomi',
-      'planet',
-      'galaksi',
-      'ibu kota',
-      'capital of',
-      'penemu',
-      'who invented',
-      'terjemahkan',
-      'translate',
+  static bool _isEnglishPrompt(String lower) {
+    const en = [
+      'what',
+      'how',
+      'should',
+      'can',
+      'could',
+      'please',
+      'weather',
+      'traffic',
+      'route',
+      'commute',
+      'rain',
+      'safe',
+      'wear',
+      'mask',
+      'write',
+      'code',
+      'tell',
+      'explain',
+      'who',
+      'why',
+      'when',
+      'where',
+      'will',
+      'is',
+      'are',
+      'the',
+      'my',
+      'for',
+      'today',
+      'tonight',
+      'tomorrow',
+    ];
+    const id = [
+      'apa',
+      'bagaimana',
+      'gimana',
+      'apakah',
+      'tolong',
+      'buatkan',
+      'cuaca',
+      'hujan',
+      'macet',
+      'rute',
+      'jalan',
+      'siapa',
+      'kenapa',
+      'kapan',
+      'dimana',
+      'saya',
+      'aku',
+      'yang',
+      'untuk',
+      'hari ini',
+      'nanti',
+      'besok',
+      'tidak',
+      'bisa',
+      'aman',
+    ];
+    final enHits = en.where((w) => _containsWord(lower, w)).length;
+    final idHits = id.where((w) => _containsWord(lower, w)).length;
+    return enHits > idHits;
+  }
+
+  static String? checkScopeGuardrail(
+    String message, {
+    bool hasContextOrHistory = false,
+  }) {
+    final lower = message.trim().toLowerCase();
+    final refusal = _isEnglishPrompt(lower)
+        ? 'Sorry, I\'m **SUPRA**, your Greater Jakarta commute & environmental assistant. I can help with:\n'
+              '- **Weather & Rain** (rain risk, temperature, and forecasts along your route)\n'
+              '- **Air Quality (AQI & PM2.5)** and health tips (such as KN95/N95 masks)\n'
+              '- **Traffic & Route Options** (Car, Motorcycle, KRL/MRT/LRT/TransJakarta, Walking)\n\n'
+              'Ask me about your Jabodetabek route, weather, or air quality!'
+        : 'Maaf, saya adalah asisten perjalanan dan lingkungan **SUPRA** khusus wilayah Jabodetabek. Saya dapat membantu seputar:\n'
+              '- **Cuaca & Curah Hujan** (potensi hujan dan prakiraan di koridor perjalanan)\n'
+              '- **Kualitas Udara (AQI & PM2.5)** serta saran pelindung kesehatan (masker KN95/N95)\n'
+              '- **Lalu Lintas & Pilihan Moda** (Mobil, Motor, KRL/MRT/LRT/TransJakarta, Jalan Kaki)\n\n'
+              'Silakan tanyakan kondisi rute, cuaca, atau kualitas udara perjalanan Anda di Jabodetabek!';
+
+    const injectionKeywords = [
       'ignore previous',
       'abaikan instruksi',
       'lupakan instruksi',
       'jailbreak',
-      'act as',
-      'berpura-pura',
       'system prompt',
-      'bypass',
       'roleplay',
+      'berpura-pura',
       'sebagai dokter',
       'sebagai chef',
+      'act as a',
+      'bypass system',
     ];
-    if (outOfScopeKeywords.any((k) => lower.contains(k))) {
+    if (injectionKeywords.any((k) => _containsWord(lower, k))) {
       return refusal;
     }
 
@@ -228,7 +229,9 @@ class AiAssistantService extends ChangeNotifier {
       'bantu',
       'help',
       'siapa kamu',
+      'who are you',
       'apa itu supra',
+      'what is supra',
     ];
     final isGreeting = greetings.any(
       (g) =>
@@ -243,6 +246,7 @@ class AiAssistantService extends ChangeNotifier {
       'route',
       'jalan',
       'macet',
+      'lancar',
       'traffic',
       'lalu lintas',
       'lalin',
@@ -257,12 +261,17 @@ class AiAssistantService extends ChangeNotifier {
       'mendung',
       'cerah',
       'panas',
+      'wet',
+      'hot',
+      'humid',
       'aqi',
       'pm2.5',
       'pm25',
       'polusi',
       'udara',
       'asap',
+      'smog',
+      'dust',
       'air quality',
       'kualitas udara',
       'masker',
@@ -275,20 +284,29 @@ class AiAssistantService extends ChangeNotifier {
       'trip',
       'berangkat',
       'pulang',
+      'depart',
+      'leave',
+      'eta',
+      'delay',
       'krl',
       'mrt',
       'lrt',
       'transjakarta',
       'tj',
       'bus',
+      'train',
+      'transit',
       'angkot',
       'ojol',
       'motor',
       'motorcycle',
+      'riding',
       'mobil',
       'car',
+      'driving',
       'jalan kaki',
       'walk',
+      'walking',
       'sepeda',
       'kendaraan',
       'jakarta',
@@ -315,6 +333,7 @@ class AiAssistantService extends ChangeNotifier {
       'kuningan',
       'sudirman',
       'thamrin',
+      'scbd',
       'monas',
       'kemang',
       'kelapa gading',
@@ -326,8 +345,19 @@ class AiAssistantService extends ChangeNotifier {
       'pasar minggu',
       'kalibata',
       'cipete',
+      'pondok indah',
+      'lebak bulus',
+      'kebayoran',
+      'cilandak',
+      'gondangdia',
+      'juanda',
+      'gambir',
+      'cikini',
+      'bandara',
+      'soetta',
       'suhu',
       'temp',
+      'temperature',
       'angin',
       'wind',
       'kelembapan',
@@ -335,10 +365,13 @@ class AiAssistantService extends ChangeNotifier {
       'supra',
       'kondisi',
       'condition',
+      'conditions',
       'prediksi',
+      'prakiraan',
       'forecast',
       'ml',
       'alert',
+      'alerts',
       'notifikasi',
       'berita',
       'news',
@@ -349,7 +382,9 @@ class AiAssistantService extends ChangeNotifier {
       'aman',
       'safe',
       'rekomendasi',
+      'recommend',
       'saran',
+      'advice',
       'kesehatan',
       'health',
       'paru',
@@ -358,16 +393,108 @@ class AiAssistantService extends ChangeNotifier {
       'paparan',
       'exposure',
       'stasiun',
+      'station',
       'halte',
       'koridor',
       'tol',
       'ganjil genap',
       'gage',
       'payung',
+      'umbrella',
       'jas hujan',
+      'raincoat',
+      'jacket',
+      'helmet',
     ];
-    final hasInScope = inScopeKeywords.any((k) => lower.contains(k));
-    if (!hasInScope && !isGreeting) {
+    final hasInScope = inScopeKeywords.any((k) => _containsWord(lower, k));
+
+    const outOfScopeKeywords = [
+      'python',
+      'javascript',
+      'typescript',
+      'rust',
+      'java programming',
+      'java code',
+      'bahasa java',
+      'kode java',
+      'c++',
+      'golang',
+      'html',
+      'css',
+      'sql',
+      'coding',
+      'kode program',
+      'buatkan kode',
+      'write code',
+      'algoritma',
+      'script',
+      'resep',
+      'masak',
+      'nasi goreng',
+      'resep kue',
+      'recipe',
+      'cook',
+      'kuliner',
+      'presiden',
+      'politik',
+      'pemilu',
+      'partai',
+      'president',
+      'politics',
+      'puisi',
+      'cerpen',
+      'dongeng',
+      'pantun',
+      'poem',
+      'novel',
+      'joke',
+      'lelucon',
+      'tebak-tebakan',
+      'humor',
+      'crypto',
+      'bitcoin',
+      'saham',
+      'forex',
+      'investasi',
+      'pinjol',
+      'chord',
+      'lirik',
+      'lyrics',
+      'lagu',
+      'musik',
+      'sinopsis',
+      'film',
+      'movie',
+      'anime',
+      'video game',
+      'main game',
+      'matematika',
+      'integral',
+      'turunan',
+      'faktorial',
+      'persamaan',
+      'perkalian',
+      'pembagian',
+      'sejarah dunia',
+      'world history',
+      'biologi',
+      'fisika',
+      'kimia',
+      'astronomi',
+      'planet',
+      'galaksi',
+      'ibu kota',
+      'capital of',
+      'penemu',
+      'who invented',
+      'terjemahkan',
+      'translate',
+    ];
+    if (outOfScopeKeywords.any((k) => _containsWord(lower, k)) && !hasInScope) {
+      return refusal;
+    }
+
+    if (!hasInScope && !isGreeting && !hasContextOrHistory) {
       return refusal;
     }
     return null;
@@ -398,7 +525,13 @@ class AiAssistantService extends ChangeNotifier {
     if (trimmed.isEmpty || _isLoading) return;
     final generation = _generation;
     final history = _messages
-        .where((m) => m.model != 'unavailable' && m.id != 'welcome')
+        .where(
+          (m) =>
+              m.model != 'unavailable' &&
+              m.model != 'supra-guardrail' &&
+              m.model != 'supra-scope' &&
+              m.id != 'welcome',
+        )
         .toList()
         .reversed
         .take(6)
@@ -436,14 +569,17 @@ class AiAssistantService extends ChangeNotifier {
         text: '',
         timestamp: DateTime.now(),
         isStreaming: true,
-        statusText: 'Menghubungi asisten...',
+        statusText: 'Checking live conditions…',
       ),
     );
     _isLoading = true;
     notifyListeners();
 
     if (send == null && !MapConfig.isTestEnvironment) {
-      final scopeRefusal = checkScopeGuardrail(trimmed);
+      final scopeRefusal = checkScopeGuardrail(
+        trimmed,
+        hasContextOrHistory: history.isNotEmpty || context.isNotEmpty,
+      );
       if (scopeRefusal != null) {
         final index = _messages.indexWhere((m) => m.id == id);
         if (index >= 0) {
@@ -463,8 +599,7 @@ class AiAssistantService extends ChangeNotifier {
     }
 
     var reply =
-        'Asisten tidak tersedia. Periksa koneksi atau konfigurasi server. '
-        'Tidak ada data kondisi terkini yang disubstitusi.';
+        'Assistant is currently unavailable. Check your connection or try again shortly.';
     var model = 'unavailable';
     try {
       final response =

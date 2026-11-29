@@ -1,6 +1,7 @@
 import 'location.dart';
 import 'current_conditions.dart';
 import 'transit_journey.dart';
+import '../utils/formatters.dart';
 
 /// Supported modes of transportation in Greater Jakarta.
 enum TransportMode { car, motorcycle, publicTransit, walk }
@@ -136,6 +137,20 @@ class RouteOption {
   String get rainLabel => rainfallMm == null
       ? 'Rainfall unavailable'
       : '${conditions?.weather.agedAt(DateTime.now()).isStale == true ? "STALE · " : ""}Precipitation: ${rainfallMm!.toStringAsFixed(1)} mm (origin)';
+  String get compactSourcesLabel {
+    final c = conditions;
+    if (c == null) return 'Sources unavailable';
+    final names = <String>{
+      if (c.airQuality.hasData) SupraFormatters.providerName(c.airQuality.source),
+      if (c.weather.hasData) SupraFormatters.providerName(c.weather.source),
+      if (c.traffic.hasData) SupraFormatters.providerName(c.traffic.source),
+    };
+    final sourceSummary = names.isEmpty
+        ? 'No live sources'
+        : names.join(' · ');
+    return '$sourceSummary · ${SupraFormatters.wibClock(c.retrievedAt)}';
+  }
+
   String get provenanceLabel {
     final c = conditions;
     if (c == null) return 'Environmental source metadata unavailable';

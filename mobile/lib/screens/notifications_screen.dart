@@ -7,8 +7,9 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:supra_mobile_ui/models/notification.dart';
 
 import '../models/notification_preference.dart';
+import '../utils/formatters.dart';
 import '../widgets/news_severity_selector.dart';
-import 'settings_screen.dart';
+import 'commutes_screen.dart';
 
 import 'package:supra_mobile_ui/services/supra_api_service.dart';
 import 'package:supra_mobile_ui/theme/app_theme.dart';
@@ -315,8 +316,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
-  void _showVerifiedNewsReader(AppNotification item) {
+  void _showNotificationReader(AppNotification item) {
     if (!item.isRead) unawaited(_markRead(item.id));
+    final isNews = item.sourceUrl != null && item.sourceUrl!.trim().isNotEmpty;
+    final cleanBody = SupraFormatters.cleanNotificationPreview(
+      item.messageBody,
+    );
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -326,7 +331,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       ),
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -351,25 +356,39 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFDCFCE7),
+                        color: isNews
+                            ? const Color(0xFFDCFCE7)
+                            : item.severity.color().withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: const Color(0xFF86EFAC)),
+                        border: Border.all(
+                          color: isNews
+                              ? const Color(0xFF86EFAC)
+                              : item.severity.color().withValues(alpha: 0.35),
+                        ),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            Icons.newspaper_outlined,
+                            isNews
+                                ? Icons.newspaper_outlined
+                                : Icons.warning_amber_rounded,
                             size: 13,
-                            color: Color(0xFF15803D),
+                            color: isNews
+                                ? const Color(0xFF15803D)
+                                : item.severity.color(),
                           ),
-                          SizedBox(width: 4),
+                          const SizedBox(width: 4),
                           Text(
-                            'PUBLISHER REPORT',
+                            isNews
+                                ? 'PUBLISHER REPORT'
+                                : '${item.severity.label().toUpperCase()} ALERT',
                             style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w800,
-                              color: Color(0xFF15803D),
+                              color: isNews
+                                  ? const Color(0xFF15803D)
+                                  : item.severity.color(),
                             ),
                           ),
                         ],
@@ -406,7 +425,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     border: Border.all(color: const Color(0xFFE2E8F0)),
                   ),
                   child: Text(
-                    item.messageBody,
+                    cleanBody,
                     style: const TextStyle(
                       fontSize: 13,
                       color: Color(0xFF334155),
@@ -414,7 +433,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     ),
                   ),
                 ),
-                if (item.sourceUrl != null) ...[
+                if (isNews) ...[
                   const SizedBox(height: 10),
                   Row(
                     children: [
@@ -426,7 +445,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          'Sumber: ${item.sourceUrl}',
+                          'Source: ${SupraFormatters.extractHost(item.sourceUrl!)}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -444,7 +463,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                       Expanded(
                         child: OutlinedButton(
                           onPressed: () => Navigator.pop(ctx),
-                          child: const Text('Tutup'),
+                          child: const Text('Close'),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -455,16 +474,42 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                             foregroundColor: Colors.white,
                           ),
                           icon: const Icon(Icons.open_in_new, size: 15),
-                          label: const Text('Buka Sumber'),
+                          label: const Text('Open Source'),
                           onPressed: () async {
                             final uri = Uri.tryParse(item.sourceUrl!);
-                            if (uri != null) {
-                              await launchUrl(uri);
+                            if (uri == null ||
+                                uri.scheme != 'https' ||
+                                uri.host.isEmpty) {
+                              return;
+                            }
+                            final messenger = ScaffoldMessenger.maybeOf(ctx);
+                            try {
+                              if (!await launchUrl(
+                                uri,
+                                mode: LaunchMode.externalApplication,
+                              )) {
+                                throw StateError('Could not launch');
+                              }
+                            } catch (_) {
+                              messenger?.showSnackBar(
+                                const SnackBar(
+                                  content: Text('Could not open source link.'),
+                                ),
+                              );
                             }
                           },
                         ),
                       ),
                     ],
+                  ),
+                ] else ...[
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Close'),
+                    ),
                   ),
                 ],
               ],
@@ -473,6 +518,22 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         );
       },
     );
+  }
+
+  Future<void> _showAlertPreferencesSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => const _AlertPreferencesSheet(),
+    );
+    if (mounted) {
+      _onPreferencesChanged();
+      await _refresh(showLoading: false);
+    }
   }
 
   int get unreadCount => _visibleItems.where((n) => !n.isRead).length;
@@ -526,20 +587,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           IconButton(
             tooltip: 'Alert preferences',
             icon: const Icon(Icons.tune),
-            onPressed: () async {
-              await Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => Scaffold(
-                    appBar: AppBar(title: const Text('Alert preferences')),
-                    body: const SettingsScreen(),
-                  ),
-                ),
-              );
-              if (mounted) {
-                _onPreferencesChanged();
-                await _refresh(showLoading: false);
-              }
-            },
+            onPressed: _showAlertPreferencesSheet,
           ),
           IconButton(
             tooltip: 'Check due trips & news now',
@@ -613,7 +661,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   ChoiceChip(
                     selected: _selectedFilter == 'all',
                     label: Text(
-                      'Semua (${visibleItems.length})',
+                      'All (${visibleItems.length})',
                       style: const TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
@@ -645,7 +693,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   ChoiceChip(
                     selected: _selectedFilter == 'hazard',
                     label: const Text(
-                      'Peringatan Cuaca & AQI',
+                      'Weather & AQI',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
@@ -681,11 +729,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           for (final trip in SupraService.instance.activeTrips.take(3))
             ListTile(
               dense: true,
-              leading: const Icon(Icons.route),
-              title: Text(trip.name),
-              subtitle: const Text(
-                'Current-trip alert subscription (up to 4 hours)',
+              leading: const Icon(Icons.route, color: SupraTheme.brand),
+              title: Text(
+                trip.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
+              subtitle: const Text('Active trip alerts (up to 4 hours)'),
               trailing: TextButton(
                 child: const Text('End alerts'),
                 onPressed: () async {
@@ -694,11 +744,81 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     if (mounted) setState(() {});
                   } catch (e) {
                     if (context.mounted) {
-                      ScaffoldMessenger.of(context)
-                          .showSnackBar(SnackBar(content: Text('$e')));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(SupraFormatters.cleanError(e))),
+                      );
                     }
                   }
                 },
+              ),
+            ),
+          if (SupraService.instance.enabledRoutines.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.alarm_on_rounded,
+                          size: 15,
+                          color: SupraTheme.brand,
+                        ),
+                        const SizedBox(width: 6),
+                        const Expanded(
+                          child: Text(
+                            'Monitored routines',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const CommutesScreen(),
+                            ),
+                          ),
+                          child: const Text(
+                            'Manage',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                    for (final r in SupraService.instance.enabledRoutines.take(
+                      2,
+                    ))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          '• ${r.label} — ${r.departureLabel} WIB (${SupraFormatters.weekdaySummary(r.weekdays)} · ${SupraFormatters.modeName(r.mode)})',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: Color(0xFF475569),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           Expanded(
@@ -767,11 +887,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                           }),
                           onToggleRead: () =>
                               unawaited(_setReadState(item.id, !item.isRead)),
-                          onTap: isNews
-                              ? () => _showVerifiedNewsReader(item)
-                              : () => _markRead(item.id),
+                          onTap: () => _showNotificationReader(item),
                           onReadNews: isNews
-                              ? () => _showVerifiedNewsReader(item)
+                              ? () => _showNotificationReader(item)
                               : null,
                         );
                       },
@@ -779,6 +897,145 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Focused Alert Preferences bottom sheet opened from the Alerts tune icon.
+class _AlertPreferencesSheet extends StatefulWidget {
+  const _AlertPreferencesSheet();
+
+  @override
+  State<_AlertPreferencesSheet> createState() => _AlertPreferencesSheetState();
+}
+
+class _AlertPreferencesSheetState extends State<_AlertPreferencesSheet> {
+  late NotificationPreference _prefs;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _prefs = SupraService.instance.preferences;
+  }
+
+  Future<void> _update({
+    bool? alertUnhealthyAqi,
+    bool? alertHeavyRain,
+    bool? alertSevereTraffic,
+    bool? alertRelevantNews,
+    String? newsMinSeverity,
+  }) async {
+    final previous = _prefs;
+    final next = _prefs.copyWith(
+      alertUnhealthyAqi: alertUnhealthyAqi,
+      alertHeavyRain: alertHeavyRain,
+      alertSevereTraffic: alertSevereTraffic,
+      alertRelevantNews: alertRelevantNews,
+      newsMinSeverity: newsMinSeverity,
+    );
+    setState(() {
+      _prefs = next;
+      _saving = true;
+    });
+    try {
+      await SupraService.instance.updatePreferences(next);
+      if (mounted) setState(() => _prefs = SupraService.instance.preferences);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _prefs = previous);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(SupraFormatters.cleanError(error))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFCBD5E1),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Icon(Icons.tune, color: SupraTheme.brand),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Alert preferences',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                if (_saving)
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+              ],
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Unhealthy AQI alerts'),
+              subtitle: const Text('Notify when air quality is unhealthy'),
+              value: _prefs.alertUnhealthyAqi,
+              onChanged: _saving ? null : (v) => _update(alertUnhealthyAqi: v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Heavy rain alerts'),
+              subtitle: const Text('Notify when rain affects your route'),
+              value: _prefs.alertHeavyRain,
+              onChanged: _saving ? null : (v) => _update(alertHeavyRain: v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Severe traffic alerts'),
+              subtitle: const Text('Notify on road closures or heavy delays'),
+              value: _prefs.alertSevereTraffic,
+              onChanged: _saving ? null : (v) => _update(alertSevereTraffic: v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Relevant publisher news'),
+              subtitle: const Text(
+                'Commuter reports matched to your trips & routines',
+              ),
+              value: _prefs.alertRelevantNews,
+              onChanged: _saving ? null : (v) => _update(alertRelevantNews: v),
+            ),
+            const SizedBox(height: 8),
+            NewsSeveritySelector(
+              value: _prefs.newsMinSeverity,
+              onChanged: _saving || !_prefs.alertRelevantNews
+                  ? null
+                  : (v) => _update(newsMinSeverity: v),
+            ),
+          ],
+        ),
       ),
     );
   }

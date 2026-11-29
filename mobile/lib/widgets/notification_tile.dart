@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/notification.dart';
 import '../theme/app_theme.dart';
+import '../utils/formatters.dart';
 
 /// One proactive notification row (Agent 2 output).
 class NotificationTile extends StatelessWidget {
@@ -116,7 +117,11 @@ class NotificationTile extends StatelessWidget {
           children: [
             const SizedBox(height: 4),
             Text(
-              notification.messageBody,
+              SupraFormatters.cleanNotificationPreview(
+                notification.messageBody,
+              ),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 12.5,
                 color: notification.isRead
@@ -127,55 +132,61 @@ class NotificationTile extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             if (notification.expiresAt?.isBefore(DateTime.now()) == true)
-              const Text(
-                'Expired report — kept for history',
-                style: TextStyle(fontSize: 11, color: Colors.grey),
-              ),
-            if (onToggleRead != null)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: actionsEnabled ? onToggleRead : null,
-                  icon: Icon(
-                    notification.isRead
-                        ? Icons.mark_email_unread_outlined
-                        : Icons.mark_email_read_outlined,
-                    size: 16,
-                  ),
-                  label: Text(
-                    notification.isRead ? 'Mark unread' : 'Mark read',
-                  ),
+              const Padding(
+                padding: EdgeInsets.only(bottom: 4),
+                child: Text(
+                  'Expired report — kept for history',
+                  style: TextStyle(fontSize: 11, color: Colors.grey),
                 ),
               ),
-            if (isVerifiedNews)
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  if (onReadNews != null)
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                      ),
-                      icon: const Icon(Icons.article_outlined, size: 14),
-                      label: const Text(
-                        'Baca Berita',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      onPressed: onReadNews,
-                    ),
+            Wrap(
+              spacing: 4,
+              runSpacing: 2,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (onToggleRead != null)
                   TextButton.icon(
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    onPressed: actionsEnabled ? onToggleRead : null,
+                    icon: Icon(
+                      notification.isRead
+                          ? Icons.mark_email_unread_outlined
+                          : Icons.mark_email_read_outlined,
+                      size: 15,
+                    ),
+                    label: Text(
+                      notification.isRead ? 'Mark unread' : 'Mark read',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+                if (isVerifiedNews && onReadNews != null)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    icon: const Icon(Icons.article_outlined, size: 14),
+                    label: const Text(
+                      'Read article',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    onPressed: onReadNews,
+                  ),
+                if (isVerifiedNews)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
                     ),
                     icon: const Icon(Icons.open_in_new, size: 13),
                     label: const Text(
-                      'Read source report',
+                      'Open source',
                       style: TextStyle(fontSize: 11.5),
                     ),
                     onPressed: () async {
@@ -185,21 +196,26 @@ class NotificationTile extends StatelessWidget {
                           uri.host.isEmpty) {
                         return;
                       }
+                      final messenger = ScaffoldMessenger.maybeOf(context);
                       try {
-                        if (!await launchUrl(uri)) {
+                        if (!await launchUrl(
+                          uri,
+                          mode: LaunchMode.externalApplication,
+                        )) {
                           throw StateError('Source could not open');
                         }
                       } catch (_) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(notification.sourceUrl!)),
-                          );
-                        }
+                        messenger?.showSnackBar(
+                          const SnackBar(
+                            content: Text('Could not open source link.'),
+                          ),
+                        );
                       }
                     },
                   ),
-                ],
-              ),
+              ],
+            ),
+            const SizedBox(height: 4),
             Row(
               children: [
                 Container(
@@ -233,8 +249,12 @@ class NotificationTile extends StatelessWidget {
           ],
         ),
         trailing: notification.isRead
-            ? const Icon(Icons.check_circle, color: Color(0xFF94A3B8), size: 18)
-            : const Icon(Icons.circle, color: Color(0xFF94A3B8), size: 8),
+            ? const Icon(
+                Icons.check_circle_outline,
+                color: Color(0xFF94A3B8),
+                size: 18,
+              )
+            : null,
         onTap: onTap,
         onLongPress: actionsEnabled && onSelectionChanged != null
             ? () => onSelectionChanged!(!selected)

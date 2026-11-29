@@ -88,11 +88,13 @@ class CommuteRecommendations {
         items.add('Bring water and sun protection.');
       }
       final incomplete = particulate == null || precipitation == null;
-      final reason =
-          '${r.recommendationReason}\n$version: '
-          '${identical(best, r) ? 'Preferred among the available provider routes using duration, outdoor-exposure, and road congestion preferences.' : 'Alternative provider route.'} '
-          '${incomplete ? 'Current environmental coverage is incomplete/stale; no missing value is assumed safe.' : ''} '
-          'Nearest-road traffic is an origin preference, not a whole-route ETA adjustment.';
+      final headline = identical(best, r)
+          ? 'Best match based on travel time, outdoor exposure, and road flow.'
+          : 'Alternative option for comparison.';
+      final caveat = incomplete
+          ? ' Some environmental readings are unavailable or stale.'
+          : '';
+      final reason = '$headline$caveat';
       return r.withAdvice(
         recommended: identical(best, r),
         reason: reason,

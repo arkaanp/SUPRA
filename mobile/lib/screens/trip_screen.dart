@@ -93,12 +93,11 @@ class TripScreenState extends State<TripScreen> {
   Timer? _searchDebounce;
   int _searchGeneration = 0;
 
-  // Search state for main screen
-  List<GeocodedPlace> _searchResults = [];
-
   // Routes state evaluated against traffic, weather, and air pollution
   List<RouteOption> _calculatedRoutes = [];
   List<EnvironmentalZone> _routeSamples = [];
+  String? _routeError;
+  TransportMode? _failedMode;
   RouteOption? _routeSelection;
   RouteOption? get _selectedRoute => _routeSelection;
   set _selectedRoute(RouteOption? route) {
@@ -249,6 +248,9 @@ class TripScreenState extends State<TripScreen> {
     }
     _startCoord = startPoint;
     _destCoord = destPoint;
+    if (!MapConfig.isTestEnvironment) {
+      unawaited(_refreshOriginConditions(startPoint));
+    }
 
     if (mounted && _destCoord != null) {
       await _fetchRoutes();
@@ -268,7 +270,10 @@ class TripScreenState extends State<TripScreen> {
     super.dispose();
   }
 
-  void _updateSnapOptions(LatLng tap, {String? customName}) {
+  (List<NearbySnapOption>, String) _computeSnapOptions(
+    LatLng tap, {
+    String? customName,
+  }) {
     final candidates = <NearbySnapOption>[];
     for (final lm in greaterJakartaLandmarks) {
       candidates.add(
@@ -303,17 +308,27 @@ class TripScreenState extends State<TripScreen> {
       }
       if (unique.length >= 8) break;
     }
+    var resolvedName = _tempTappedName;
+    if (customName != null && customName.isNotEmpty) {
+      resolvedName = customName;
+    } else if (unique.isNotEmpty) {
+      final closest = unique.first;
+      final distMeters = (closest.distanceKm * 1000).round();
+      resolvedName = distMeters < 50
+          ? closest.name
+          : '${closest.name} (~$distMeters m away)';
+    }
+    return (unique, resolvedName);
+  }
+
+  void _updateSnapOptions(LatLng tap, {String? customName}) {
+    final (unique, resolvedName) = _computeSnapOptions(
+      tap,
+      customName: customName,
+    );
     setState(() {
       _nearestSnapOptions = unique;
-      if (customName != null && customName.isNotEmpty) {
-        _tempTappedName = customName;
-      } else if (unique.isNotEmpty) {
-        final closest = unique.first;
-        final distMeters = (closest.distanceKm * 1000).round();
-        _tempTappedName = distMeters < 50
-            ? closest.name
-            : '${closest.name} (~$distMeters m away)';
-      }
+      _tempTappedName = resolvedName;
     });
   }
 
@@ -346,6 +361,10 @@ class TripScreenState extends State<TripScreen> {
     final initialName = forStart
         ? _start.text
         : (_destination.text.isNotEmpty ? _destination.text : '');
+    final (snaps, resolvedName) = _computeSnapOptions(
+      initial,
+      customName: initialName,
+    );
     setState(() {
       _isPickingOnMap = true;
       _isPickingStart = forStart;
@@ -355,7 +374,10 @@ class TripScreenState extends State<TripScreen> {
       _isSheetExpanded = false;
       _selectedRoute = null;
       _calculatedRoutes = [];
-      _updateSnapOptions(initial, customName: initialName);
+      _routeError = null;
+      _failedMode = null;
+      _nearestSnapOptions = snaps;
+      _tempTappedName = resolvedName;
     });
     _mapKey.currentState?.animateToLocation(initial);
     if (focusSearch) {
@@ -368,12 +390,13 @@ class TripScreenState extends State<TripScreen> {
   void _teleportToPoint(LatLng target, String name) {
     _searchDebounce?.cancel();
     _searchGeneration++;
+    final (snaps, resolvedName) = _computeSnapOptions(target, customName: name);
     setState(() {
       _tempTappedPoint = target;
-      _tempTappedName = name;
+      _tempTappedName = resolvedName;
       _mapSearchResults = [];
       _mapSearchController.text = name;
-      _updateSnapOptions(target, customName: name);
+      _nearestSnapOptions = snaps;
     });
     _mapKey.currentState?.animateToLocation(target);
   }
@@ -381,6 +404,7 @@ class TripScreenState extends State<TripScreen> {
   void _choosePlaceAndConfirm(GeocodedPlace place) {
     _searchDebounce?.cancel();
     _searchGeneration++;
+    final changedStart = _isPickingStart;
     setState(() {
       if (_isPickingStart) {
         _startCoord = place.point;
@@ -396,8 +420,13 @@ class TripScreenState extends State<TripScreen> {
       _mapSearchController.text = place.name;
       _selectedRoute = null;
       _calculatedRoutes = [];
+      _routeError = null;
+      _failedMode = null;
       _isTrackingActive = false;
     });
+    if (changedStart && !MapConfig.isTestEnvironment) {
+      unawaited(_refreshOriginConditions(place.point));
+    }
     _mapKey.currentState?.animateToLocation(place.point);
   }
 
@@ -447,25 +476,33 @@ class TripScreenState extends State<TripScreen> {
   void _confirmPickedLocation() {
     if (_tempTappedPoint == null) return;
     final resolved = _tempTappedName.split(' (~').first;
+    final changedStart = _isPickingStart;
+    final picked = _tempTappedPoint!;
     setState(() {
       if (_isPickingStart) {
-        _startCoord = _tempTappedPoint!;
+        _startCoord = picked;
         _start.text = resolved;
       } else {
-        _destCoord = _tempTappedPoint!;
+        _destCoord = picked;
         _destination.text = resolved;
       }
       _isPickingOnMap = false;
       _mapSearchResults = [];
+      _routeError = null;
+      _failedMode = null;
       // Do not auto-calculate route here so user can freely adjust both locations
     });
+    if (changedStart && !MapConfig.isTestEnvironment) {
+      unawaited(_refreshOriginConditions(picked));
+    }
   }
 
   void _selectDestination(String name, LatLng point) {
     setState(() {
       _destCoord = point;
       _destination.text = name;
-      _searchResults = [];
+      _routeError = null;
+      _failedMode = null;
     });
   }
 
@@ -546,8 +583,12 @@ class TripScreenState extends State<TripScreen> {
       _startCoord = trip.startPoint;
       _destination.text = trip.destination;
       _destCoord = trip.destPoint;
-      _searchResults = [];
+      _routeError = null;
+      _failedMode = null;
     });
+    if (!MapConfig.isTestEnvironment) {
+      unawaited(_refreshOriginConditions(trip.startPoint));
+    }
     _fetchRoutes();
   }
 
@@ -733,6 +774,8 @@ class TripScreenState extends State<TripScreen> {
       _isTrackingActive = false;
       _calculatedRoutes = [];
       _selectedRoute = null;
+      _routeError = null;
+      _failedMode = null;
     });
 
     try {
@@ -755,6 +798,8 @@ class TripScreenState extends State<TripScreen> {
             orElse: () => routes.first,
           );
           _loadingRoutes = false;
+          _routeError = null;
+          _failedMode = null;
         });
 
         // When show route is finished, center and zoom in/out the view such that it shows the whole route
@@ -765,18 +810,17 @@ class TripScreenState extends State<TripScreen> {
       }
     } catch (_) {
       if (mounted && generation == _routeGeneration) {
+        final failedMode = _requestedMode;
+        final reason = failedMode == TransportMode.publicTransit
+            ? 'Route unavailable. No active transit itinerary was found within walking distance of these stops.'
+            : 'Route unavailable. Could not reach the ${failedMode.displayName} routing provider right now.';
         setState(() {
           _loadingRoutes = false;
           _calculatedRoutes = previous;
           _selectedRoute = previous.isEmpty ? null : previous.first;
+          _routeError = reason;
+          _failedMode = failedMode;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Route unavailable. Check your connection/provider configuration. Transit requires an active service within walking distance. No estimated route has been substituted.',
-            ),
-          ),
-        );
       }
     }
   }
@@ -1459,7 +1503,7 @@ class TripScreenState extends State<TripScreen> {
     return FilterChip(
       selected: _showMlPredictions,
       label: Text(
-        _showMlPredictions ? 'Prediksi ML: Aktif' : 'Prediksi ML',
+        _showMlPredictions ? 'ML: On' : 'ML Forecast',
         style: TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.w700,
@@ -1481,6 +1525,104 @@ class TripScreenState extends State<TripScreen> {
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
       onSelected: _toggleMl,
+    );
+  }
+
+  /// Inline actionable error card for unavailable routes/transit (SYS-06).
+  Widget _buildRouteUnavailableBanner() {
+    if (_routeError == null) return const SizedBox.shrink();
+    final alternatives = [
+      if (_failedMode != TransportMode.car) TransportMode.car,
+      if (_failedMode != TransportMode.motorcycle) TransportMode.motorcycle,
+      if (_failedMode != TransportMode.publicTransit)
+        TransportMode.publicTransit,
+    ].take(2);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFEF2F2),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFECACA)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(
+                Icons.info_outline_rounded,
+                size: 16,
+                color: Color(0xFFB91C1C),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _routeError!,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF991B1B),
+                    height: 1.35,
+                  ),
+                ),
+              ),
+              InkWell(
+                onTap: () => setState(() {
+                  _routeError = null;
+                  _failedMode = null;
+                }),
+                child: const Icon(
+                  Icons.close,
+                  size: 16,
+                  color: Color(0xFF991B1B),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _loadingRoutes ? null : _fetchRoutes,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  foregroundColor: const Color(0xFF991B1B),
+                  side: const BorderSide(color: Color(0xFFFCA5A5)),
+                ),
+                icon: const Icon(Icons.refresh, size: 14),
+                label: const Text('Retry', style: TextStyle(fontSize: 11)),
+              ),
+              for (final alt in alternatives)
+                OutlinedButton(
+                  onPressed: _loadingRoutes
+                      ? null
+                      : () {
+                          setState(() => _requestedMode = alt);
+                          _fetchRoutes();
+                        },
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    foregroundColor: SupraTheme.brandDark,
+                    side: BorderSide(
+                      color: SupraTheme.brand.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Text(
+                    'Try ${alt.shortName}',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -1733,8 +1875,9 @@ class TripScreenState extends State<TripScreen> {
               ],
             ),
             const Divider(height: 12),
+            _buildRouteUnavailableBanner(),
 
-            // List of Environmental Route Options (Car & Motorcycle only)
+            // List of Environmental Route Options
             Expanded(
               child: ListView.separated(
                 padding: EdgeInsets.zero,
@@ -1742,7 +1885,10 @@ class TripScreenState extends State<TripScreen> {
                 separatorBuilder: (context, _) => const SizedBox(height: 8),
                 itemBuilder: (context, index) {
                   if (index == _calculatedRoutes.length) {
-                    return RouteEnvironmentSamples(samples: _routeSamples);
+                    return RouteEnvironmentSamples(
+                      samples: _routeSamples,
+                      loading: _loadingRoutes,
+                    );
                   }
                   final opt = _calculatedRoutes[index];
                   final isSelected = identical(opt, _selectedRoute);
@@ -2073,54 +2219,44 @@ class TripScreenState extends State<TripScreen> {
                 ),
               ),
             )
-          // Live autocomplete search dropdown results
-          else if (_searchResults.isNotEmpty)
+          // Scrollable route error + Trip History section (never overflows compact sheets)
+          else
             Expanded(
-              child: ListView.separated(
-                padding: EdgeInsets.zero,
-                itemCount: _searchResults.length,
-                separatorBuilder: (context, _) => const Divider(height: 1),
-                itemBuilder: (context, i) {
-                  final place = _searchResults[i];
-                  return ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: const CircleAvatar(
-                      radius: 14,
-                      backgroundColor: Color(0xFFF1F5F9),
-                      child: Icon(
-                        Icons.location_on,
-                        size: 14,
-                        color: SupraTheme.brand,
-                      ),
+              child: CustomScrollView(
+                slivers: [
+                  if (_routeError != null)
+                    SliverToBoxAdapter(child: _buildRouteUnavailableBanner()),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: _buildTripHistoryHeader(sortedTrips.length),
                     ),
-                    title: Text(
-                      place.name,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
+                  ),
+                  if (sortedTrips.isEmpty)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.all(16.0),
+                        child: Text(
+                          'No saved trips yet.\nSave a route or search a destination to add one!',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: SupraTheme.textSecondary,
+                          ),
+                        ),
                       ),
+                    )
+                  else
+                    SliverList.separated(
+                      itemCount: sortedTrips.length,
+                      separatorBuilder: (context, _) =>
+                          const Divider(height: 1),
+                      itemBuilder: (context, i) =>
+                          _buildTripHistoryTile(sortedTrips[i]),
                     ),
-                    subtitle: Text(
-                      place.displayName,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: SupraTheme.textSecondary,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    onTap: () => _selectDestination(place.name, place.point),
-                  );
-                },
+                ],
               ),
-            )
-          // Trip History Section with Sort Option
-          else ...[
-            _buildTripHistoryHeader(sortedTrips.length),
-            const SizedBox(height: 6),
-            Expanded(child: _buildTripHistoryList(sortedTrips)),
-          ],
+            ),
 
           const SizedBox(height: 4),
 
@@ -2276,115 +2412,85 @@ class TripScreenState extends State<TripScreen> {
     );
   }
 
-  Widget _buildTripHistoryList(List<SavedTrip> trips) {
-    if (trips.isEmpty) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(16.0),
-          child: Text(
-            'No saved trips yet.\nSave a route or search a destination to add one!',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: SupraTheme.textSecondary),
+  Widget _buildTripHistoryTile(SavedTrip item) {
+    final isHighFreq = item.frequency >= 4;
+    return Material(
+      color: Colors.transparent,
+      child: ListTile(
+        dense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        leading: CircleAvatar(
+          radius: 14,
+          backgroundColor: _historySort == TripHistorySort.frequency
+              ? (isHighFreq
+                    ? const Color(0xFFFEF3C7)
+                    : const Color(0xFFF1F5F9))
+              : const Color(0xFFF1F5F9),
+          child: Icon(
+            _historySort == TripHistorySort.frequency
+                ? Icons.local_fire_department
+                : Icons.history,
+            size: 14,
+            color: _historySort == TripHistorySort.frequency
+                ? (isHighFreq ? const Color(0xFFEA580C) : SupraTheme.brand)
+                : SupraTheme.brand,
           ),
         ),
-      );
-    }
-
-    return ListView.separated(
-      padding: EdgeInsets.zero,
-      itemCount: trips.length,
-      separatorBuilder: (context, _) => const Divider(height: 1),
-      itemBuilder: (context, i) {
-        final item = trips[i];
-        final isHighFreq = item.frequency >= 4;
-        return Material(
-          color: Colors.transparent,
-          child: ListTile(
-            dense: true,
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 4,
-              vertical: 2,
-            ),
-            leading: CircleAvatar(
-              radius: 14,
-              backgroundColor: _historySort == TripHistorySort.frequency
-                  ? (isHighFreq
-                        ? const Color(0xFFFEF3C7)
-                        : const Color(0xFFF1F5F9))
-                  : const Color(0xFFF1F5F9),
-              child: Icon(
-                _historySort == TripHistorySort.frequency
-                    ? Icons.local_fire_department
-                    : Icons.history,
-                size: 14,
-                color: _historySort == TripHistorySort.frequency
-                    ? (isHighFreq ? const Color(0xFFEA580C) : SupraTheme.brand)
-                    : SupraTheme.brand,
+        title: Text(
+          item.destination,
+          style: const TextStyle(
+            fontWeight: FontWeight.w700,
+            fontSize: 12.5,
+            color: SupraTheme.onSurface,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Text(
+          'From: ${item.start} • ${item.timeAgo}',
+          style: const TextStyle(fontSize: 10.5, color: SupraTheme.textSecondary),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: isHighFreq
+                    ? const Color(0xFFFEF3C7)
+                    : const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                '${item.frequency}x',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  color: isHighFreq
+                      ? const Color(0xFFB45309)
+                      : SupraTheme.textSecondary,
+                ),
               ),
             ),
-            title: Text(
-              item.destination,
-              style: const TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: 12.5,
-                color: SupraTheme.onSurface,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              'From: ${item.start} • ${item.timeAgo}',
-              style: const TextStyle(
-                fontSize: 10.5,
+            const SizedBox(width: 4),
+            IconButton(
+              icon: const Icon(
+                Icons.delete_outline,
+                size: 18,
                 color: SupraTheme.textSecondary,
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              tooltip: 'Delete or reduce frequency',
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.all(4),
+              constraints: const BoxConstraints(),
+              onPressed: () => _handleDeleteTrip(item),
             ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isHighFreq
-                        ? const Color(0xFFFEF3C7)
-                        : const Color(0xFFF1F5F9),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    '${item.frequency}x',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      color: isHighFreq
-                          ? const Color(0xFFB45309)
-                          : SupraTheme.textSecondary,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                IconButton(
-                  icon: const Icon(
-                    Icons.delete_outline,
-                    size: 18,
-                    color: SupraTheme.textSecondary,
-                  ),
-                  tooltip: 'Delete or reduce frequency',
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints(),
-                  onPressed: () => _handleDeleteTrip(item),
-                ),
-              ],
-            ),
-            onTap: () => _selectTripHistoryItem(item),
-          ),
-        );
-      },
+          ],
+        ),
+        onTap: () => _selectTripHistoryItem(item),
+      ),
     );
   }
 
@@ -2421,7 +2527,12 @@ class TripScreenState extends State<TripScreen> {
         break;
     }
 
-    final fallbackCond = opt.conditions ?? _originConditions;
+    final fallbackCond = (opt.conditions ?? _originConditions)?.agedAt(
+      DateTime.now(),
+    );
+    final airStale = fallbackCond?.airQuality.isStale == true;
+    final rainStale = fallbackCond?.weather.isStale == true;
+    final trafficStale = fallbackCond?.traffic.isStale == true;
     final effectiveDensity =
         opt.trafficDensity ??
         (fallbackCond?.traffic.number('speed_kmh') != null
@@ -2441,11 +2552,6 @@ class TripScreenState extends State<TripScreen> {
         (effectivePm25 != null
             ? ConditionsRepository.pm25ToUsEpaAqi(effectivePm25)
             : null);
-    final isStaleSignal =
-        fallbackCond != null &&
-        (fallbackCond.airQuality.isStale ||
-            fallbackCond.weather.isStale ||
-            fallbackCond.traffic.isStale);
 
     String trafficDesc;
     if (_showMlPredictions) {
@@ -2454,13 +2560,13 @@ class TripScreenState extends State<TripScreen> {
       trafficDesc = 'Route traffic unavailable';
     } else if (effectiveDensity < 0.35) {
       trafficDesc =
-          '${isStaleSignal ? "STALE · " : ""}Smooth flow${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
+          '${trafficStale ? "STALE · " : ""}Smooth flow${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
     } else if (effectiveDensity < 0.65) {
       trafficDesc =
-          '${isStaleSignal ? "STALE · " : ""}Moderate congestion${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
+          '${trafficStale ? "STALE · " : ""}Moderate congestion${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
     } else {
       trafficDesc =
-          '${isStaleSignal ? "STALE · " : ""}Heavy traffic delay${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
+          '${trafficStale ? "STALE · " : ""}Heavy traffic delay${effectiveSpeed != null ? " (${effectiveSpeed.toStringAsFixed(0)} km/h)" : ""}';
     }
 
     final String rainChipLabel;
@@ -2468,10 +2574,10 @@ class TripScreenState extends State<TripScreen> {
       final h = _mlForecast?.nextAt(DateTime.now());
       rainChipLabel = h == null
           ? 'ML rain unavailable'
-          : 'ML origin · ${h.precipitationMm.toStringAsFixed(1)} mm (${(h.rainProbability * 100).round()}%)';
+          : 'ML · ${h.precipitationMm.toStringAsFixed(1)} mm (${(h.rainProbability * 100).round()}%)';
     } else if (effectiveRain != null) {
       rainChipLabel =
-          '${isStaleSignal ? "STALE · " : ""}Precipitation: ${effectiveRain.toStringAsFixed(1)} mm';
+          '${rainStale ? "STALE · " : ""}Rain: ${effectiveRain.toStringAsFixed(1)} mm';
     } else {
       rainChipLabel = opt.rainLabel;
     }
@@ -2481,10 +2587,10 @@ class TripScreenState extends State<TripScreen> {
       final h = _mlForecast?.nextAt(DateTime.now());
       airChipLabel = h == null
           ? 'ML AQI unavailable'
-          : 'ML origin · US AQI ${h.aqi.round()} · PM2.5 ${h.pm25.toStringAsFixed(1)} µg/m³';
+          : 'ML · AQI ${h.aqi.round()} · PM2.5 ${h.pm25.toStringAsFixed(1)}';
     } else if (effectivePm25 != null) {
       airChipLabel =
-          '${isStaleSignal ? "STALE · " : ""}${effectiveAqi != null ? "AQI $effectiveAqi • " : ""}PM2.5: ${effectivePm25.toStringAsFixed(1)} µg/m³';
+          '${airStale ? "STALE · " : ""}${effectiveAqi != null ? "AQI $effectiveAqi · " : ""}PM2.5 ${effectivePm25.toStringAsFixed(1)} µg/m³';
     } else {
       airChipLabel = opt.pm25Label;
     }
@@ -2630,12 +2736,16 @@ class TripScreenState extends State<TripScreen> {
                         color: SupraTheme.textSecondary,
                       ),
                       const SizedBox(width: 3),
-                      Text(
-                        trafficDesc,
-                        style: const TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w600,
-                          color: SupraTheme.textSecondary,
+                      Flexible(
+                        child: Text(
+                          trafficDesc,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w600,
+                            color: SupraTheme.textSecondary,
+                          ),
                         ),
                       ),
                     ],
@@ -2663,15 +2773,20 @@ class TripScreenState extends State<TripScreen> {
                             : SupraTheme.textSecondary,
                       ),
                       const SizedBox(width: 3),
-                      Text(
-                        rainChipLabel,
-                        style: TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w600,
-                          color:
-                              ((effectiveRain ?? -1) > 0 || _showMlPredictions)
-                              ? const Color(0xFF1D4ED8)
-                              : SupraTheme.textSecondary,
+                      Flexible(
+                        child: Text(
+                          rainChipLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w600,
+                            color:
+                                ((effectiveRain ?? -1) > 0 ||
+                                    _showMlPredictions)
+                                ? const Color(0xFF1D4ED8)
+                                : SupraTheme.textSecondary,
+                          ),
                         ),
                       ),
                     ],
@@ -2703,16 +2818,21 @@ class TripScreenState extends State<TripScreen> {
                             : const Color(0xFF16A34A),
                       ),
                       const SizedBox(width: 3),
-                      Text(
-                        airChipLabel,
-                        style: TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w700,
-                          color: (effectivePm25 == null && !_showMlPredictions)
-                              ? Colors.grey
-                              : (effectivePm25 ?? 36) >= 35
-                              ? const Color(0xFF92400E)
-                              : const Color(0xFF15803D),
+                      Flexible(
+                        child: Text(
+                          airChipLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color:
+                                (effectivePm25 == null && !_showMlPredictions)
+                                ? Colors.grey
+                                : (effectivePm25 ?? 36) >= 35
+                                ? const Color(0xFF92400E)
+                                : const Color(0xFF15803D),
+                          ),
                         ),
                       ),
                     ],
@@ -2721,57 +2841,91 @@ class TripScreenState extends State<TripScreen> {
               ],
             ),
 
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                opt.provenanceLabel,
-                style: const TextStyle(
-                  fontSize: 10,
-                  color: SupraTheme.textSecondary,
-                ),
-              ),
-            ),
             if (opt.transitJourney != null)
               TransitJourneyDetails(journey: opt.transitJourney!),
-            // Health & Safety Advisory
+            // Health & Safety Advisory (shows ALL applicable measures concisely)
             if (opt.protectiveMeasures.isNotEmpty) ...[
               const SizedBox(height: 6),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 decoration: BoxDecoration(
                   color: opt.mode == TransportMode.motorcycle
                       ? const Color(0xFFFFFBEB)
                       : const Color(0xFFF0FDF4),
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(8),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      opt.mode == TransportMode.motorcycle
-                          ? Icons.warning_amber_rounded
-                          : Icons.verified_user_outlined,
-                      size: 14,
-                      color: opt.mode == TransportMode.motorcycle
-                          ? const Color(0xFFD97706)
-                          : const Color(0xFF16A34A),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        opt.protectiveMeasures.first,
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: opt.mode == TransportMode.motorcycle
-                              ? const Color(0xFFB45309)
-                              : const Color(0xFF15803D),
+                    for (var i = 0; i < opt.protectiveMeasures.length; i++)
+                      Padding(
+                        padding: EdgeInsets.only(top: i == 0 ? 0 : 3),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              opt.mode == TransportMode.motorcycle
+                                  ? Icons.warning_amber_rounded
+                                  : Icons.verified_user_outlined,
+                              size: 13,
+                              color: opt.mode == TransportMode.motorcycle
+                                  ? const Color(0xFFD97706)
+                                  : const Color(0xFF16A34A),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                opt.protectiveMeasures[i],
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: opt.mode == TransportMode.motorcycle
+                                      ? const Color(0xFFB45309)
+                                      : const Color(0xFF15803D),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
                   ],
                 ),
               ),
             ],
+            // Collapsible source provenance (SYS-05)
+            Theme(
+              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                dense: true,
+                tilePadding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                title: Text(
+                  'Sources · ${opt.compactSourcesLabel}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 10,
+                    color: SupraTheme.textSecondary,
+                  ),
+                ),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        opt.provenanceLabel,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          height: 1.35,
+                          color: SupraTheme.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
