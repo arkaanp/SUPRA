@@ -30,3 +30,7 @@ class SuitePartitionTests(unittest.TestCase):
             validate_partition(self.groups, self.discovered)
         with self.assertRaisesRegex(ValueError, 'removed=.*unit::case'):
             validate_partition(self.groups | {'unit': ['unit::case']}, self.discovered[1:])
+
+    def test_unknown_group_keys_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'unknown=.*extra'):
+            validate_partition(self.groups | {'extra': ['extra::case']}, self.discovered + ['extra::case'])

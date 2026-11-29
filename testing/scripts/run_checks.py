@@ -6,24 +6,44 @@ import datetime as dt
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+REQUIRED_RUST_GROUPS = ('unit', 'integration', 'database', 'gtfs', 'live')
+
+
+def resolve_ml_python():
+    for rel in ('ml/.venv/Scripts/python.exe', 'ml/.venv/bin/python'):
+        candidate = ROOT / rel
+        if candidate.exists():
+            return str(candidate)
+    return sys.executable
+
+
+def resolve_fvm():
+    return shutil.which('fvm') or shutil.which('fvm.bat') or 'fvm'
 
 
 def validate_partition(groups, discovered):
     """Every discovered Rust case must have exactly one explicit classification."""
+    unknown = sorted(set(groups.keys()) - set(REQUIRED_RUST_GROUPS))
     counts = Counter(case for cases in groups.values() for case in cases)
     duplicates = sorted(case for case, count in counts.items() if count != 1)
     missing = sorted(set(discovered) - counts.keys())
     removed = sorted(counts.keys() - set(discovered))
-    empty = [group for group in ('unit', 'integration', 'database', 'gtfs', 'live') if not groups.get(group)]
-    if duplicates or missing or removed or empty:
-        raise ValueError(f'Invalid testing/suites.json: duplicates={duplicates}, unclassified={missing}, removed={removed}, empty={empty}')
+    empty = [group for group in REQUIRED_RUST_GROUPS if not groups.get(group)]
+    if duplicates or missing or removed or empty or unknown:
+        raise ValueError(
+            f'Invalid testing/suites.json: duplicates={duplicates}, unclassified={missing}, '
+            f'removed={removed}, empty={empty}, unknown={unknown}'
+        )
 
 
 def passed_count(output, kind):
+    if kind == 'python' and not re.search(r'(?m)^OK\b', output):
+        return 0
     patterns = {'rust': r'test result: ok\. (\d+) passed;',
                 'flutter': r'\+(\d+).*All tests passed',
                 'python': r'Ran (\d+) tests?\b'}
@@ -48,14 +68,14 @@ def main():
         folder.mkdir(exist_ok=True)
         log_path = folder / f'{name}.log'
         print(f'Running {stage}/{name}...', flush=True)
-        with log_path.open('w') as log:
+        with log_path.open('w', encoding='utf-8') as log:
             try:
                 code = subprocess.run(command, cwd=ROOT / directory, stdout=log, stderr=subprocess.STDOUT).returncode
             except OSError as error:
                 log.write(f'Could not launch command: {error}\n')
                 code = 127
-        output = log_path.read_text()
-        count_output = count_log.read_text() if count_log and count_log.exists() else output
+        output = log_path.read_text(encoding='utf-8', errors='replace')
+        count_output = count_log.read_text(encoding='utf-8', errors='replace') if count_log and count_log.exists() else output
         count = passed_count(count_output, kind) if kind else None
         # Empty selections must never look like a successful test run.
         if kind and (not count or (expected is not None and count != expected)):
@@ -69,7 +89,9 @@ def main():
 
     # Discovery is a supporting validation, not another testing stage.
     code, listing = run('support', 'rust-inventory', 'backend', ['cargo', 'test', '--locked', '--', '--list'])
-    manifest = json.loads((ROOT / 'testing/suites.json').read_text())
+    manifest = json.loads((ROOT / 'testing/suites.json').read_text(encoding='utf-8'))
+    fvm_bin = resolve_fvm()
+    ml_python = resolve_ml_python()
     try:
         if code:
             raise ValueError('Rust test discovery failed')
@@ -85,20 +107,23 @@ def main():
         for stage in stages:
             cases = manifest['rust'][stage]
             run(stage, 'rust', 'backend', ['cargo', 'test', '--locked', '--', '--exact', *cases], 'rust', len(cases))
-            run(stage, 'flutter', 'mobile', ['fvm', 'flutter', 'test', '--no-pub', '--reporter', 'expanded', f'test/{stage}'], 'flutter')
-            run(stage, 'python', '.', [str(ROOT / 'ml/.venv/bin/python'), '-m', 'unittest', 'discover', '-s', f'testing/python/{stage}', '-v'], 'python')
+            run(stage, 'flutter', 'mobile', [fvm_bin, 'flutter', 'test', '--no-pub', '--reporter', 'expanded', f'test/{stage}'], 'flutter')
+            run(stage, 'python', '.', [ml_python, '-m', 'unittest', 'discover', '-s', f'testing/python/{stage}', '-v'], 'python')
             if stage == 'integration':
-                run(stage, 'database', '.', [sys.executable, 'testing/scripts/run_database_tests.py', '--evidence-dir', str(evidence / 'integration/database')], 'rust', 1, evidence / 'integration/database/integration.log')
-                run(stage, 'gtfs', 'backend', ['cargo', 'test', '--locked', '--', '--ignored', '--exact', *manifest['rust']['gtfs']], 'rust', 1)
+                db_expected = len(manifest['rust']['database'])
+                gtfs_expected = len(manifest['rust']['gtfs'])
+                live_expected = len(manifest['rust']['live'])
+                run(stage, 'database', '.', [sys.executable, 'testing/scripts/run_database_tests.py', '--evidence-dir', str(evidence / 'integration/database')], 'rust', db_expected, evidence / 'integration/database/integration.log')
+                run(stage, 'gtfs', 'backend', ['cargo', 'test', '--locked', '--', '--ignored', '--exact', *manifest['rust']['gtfs']], 'rust', gtfs_expected)
                 if args.live:
-                    run(stage, 'live-transit', 'backend', ['cargo', 'test', '--locked', '--', '--ignored', '--exact', *manifest['rust']['live']], 'rust', 2)
-        run('support', 'analyze', 'mobile', ['fvm', 'flutter', 'analyze'])
+                    run(stage, 'live-transit', 'backend', ['cargo', 'test', '--locked', '--', '--ignored', '--exact', *manifest['rust']['live']], 'rust', live_expected)
+        run('support', 'analyze', 'mobile', [fvm_bin, 'flutter', 'analyze'])
     summary = {'tested_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                'utc': stamp, 'stage': args.stage, 'live_integrations': 'requested' if args.live else 'not run (opt-in)',
                'rust_partition': manifest['rust'], 'checks': results,
                'working_tree_status': subprocess.check_output(['git', 'status', '--short'], cwd=ROOT, text=True)}
     summary['status'] = 'FAIL' if any(r['exit_code'] for r in results) else 'PASS'
-    (evidence / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+    (evidence / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
     print(f'{summary["status"]}; evidence: {evidence.relative_to(ROOT)}', flush=True)
     return int(summary['status'] != 'PASS')
 
