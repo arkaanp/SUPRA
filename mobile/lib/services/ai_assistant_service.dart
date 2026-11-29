@@ -443,7 +443,11 @@ class AiAssistantService extends ChangeNotifier {
     notifyListeners();
 
     if (send == null && !MapConfig.isTestEnvironment) {
-      final scopeRefusal = checkScopeGuardrail(trimmed);
+      final previous = history.where((entry) => entry['role'] == 'user').lastOrNull;
+      final question = {'coba lagi', 'ulangi', 'try again'}.contains(trimmed.toLowerCase())
+          ? previous?['content'] as String? ?? trimmed
+          : trimmed;
+      final scopeRefusal = checkScopeGuardrail(question);
       if (scopeRefusal != null) {
         final index = _messages.indexWhere((m) => m.id == id);
         if (index >= 0) {
