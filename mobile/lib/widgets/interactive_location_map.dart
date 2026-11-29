@@ -1746,13 +1746,21 @@ Future<LatLng?> showLocationPickerSheet({
   LatLng? initialLocation,
   String title = 'Pilih lokasi di peta',
 }) async {
+  return (await showNamedLocationPickerSheet(context: context, initialLocation: initialLocation, title: title))?.point;
+}
+
+Future<({LatLng point, String name})?> showNamedLocationPickerSheet({
+  required BuildContext context,
+  LatLng? initialLocation,
+  String title = 'Pilih lokasi di peta',
+}) async {
   LatLng selected =
       initialLocation ?? const LatLng(latitude: -6.2088, longitude: 106.8456);
 
   final geocoder = GeocodingService();
   String resolvedAddress = 'Mencari nama lokasi…';
 
-  return showModalBottomSheet<LatLng>(
+  return showModalBottomSheet<({LatLng point, String name})>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.white,
@@ -2002,7 +2010,10 @@ Future<LatLng?> showLocationPickerSheet({
                     selectedLocation: selected,
                     showFooter: false,
                     onLocationChanged: (newLoc) {
-                      setSheetState(() => selected = newLoc);
+                      setSheetState(() {
+                        selected = newLoc;
+                        resolvedAddress = 'Mencari nama lokasi…';
+                      });
                       updateAddress(newLoc);
                     },
                     height: 200,
@@ -2060,7 +2071,7 @@ Future<LatLng?> showLocationPickerSheet({
                   ElevatedButton.icon(
                     icon: const Icon(Icons.check_circle_outline),
                     label: const Text('Konfirmasi lokasi'),
-                    onPressed: () => Navigator.of(context).pop(selected),
+                    onPressed: () => Navigator.of(context).pop((point: selected, name: resolvedAddress == 'Mencari nama lokasi…' ? 'Titik (${selected.latitude.toStringAsFixed(5)}, ${selected.longitude.toStringAsFixed(5)})' : resolvedAddress)),
                   ),
                 ],
               ),

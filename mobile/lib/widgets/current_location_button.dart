@@ -5,11 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../models/location.dart';
+import '../services/geocoding_service.dart';
 
 class CurrentLocationButton extends StatefulWidget {
   const CurrentLocationButton({super.key, required this.onSelected});
 
-  final ValueChanged<LatLng> onSelected;
+  final void Function(LatLng, String) onSelected;
 
   @override
   State<CurrentLocationButton> createState() => _CurrentLocationButtonState();
@@ -68,7 +69,8 @@ class _CurrentLocationButtonState extends State<CurrentLocationButton> {
         );
         return;
       }
-      widget.onSelected(point);
+      final address = await GeocodingService().reverseGeocode(point);
+      if (mounted) widget.onSelected(point, address);
     } on TimeoutException {
       _showError('Lokasi belum ditemukan. Coba lagi atau pilih di peta.');
     } on LocationServiceDisabledException {

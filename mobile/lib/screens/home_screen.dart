@@ -468,27 +468,22 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 16),
                 CurrentLocationButton(
-                  onSelected: (point) {
+                  onSelected: (point, address) {
                     Navigator.pop(ctx);
-                    _chooseLocation(point, 'Lokasi saat ini');
+                    _chooseLocation(point, address);
                   },
                 ),
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
                   onPressed: () async {
                     Navigator.pop(ctx);
-                    final picked = await showLocationPickerSheet(
+                    final picked = await showNamedLocationPickerSheet(
                       context: context,
                       initialLocation: _selectedLocation,
                       title: 'Pilih lokasi di Jabodetabek',
                     );
                     if (picked != null && mounted) {
-                      final nearest = findNearestLandmark(picked);
-                      _chooseLocation(
-                        picked,
-                        nearest?.name ??
-                            'Lat: ${picked.latitude.toStringAsFixed(3)}, Lon: ${picked.longitude.toStringAsFixed(3)}',
-                      );
+                      _chooseLocation(picked.point, picked.name);
                     }
                   },
                   icon: const Icon(Icons.map_outlined),

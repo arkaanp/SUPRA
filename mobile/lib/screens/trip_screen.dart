@@ -314,12 +314,8 @@ class TripScreenState extends State<TripScreen> {
       _nearestSnapOptions = unique;
       if (customName != null && customName.isNotEmpty) {
         _tempTappedName = customName;
-      } else if (unique.isNotEmpty) {
-        final closest = unique.first;
-        final distMeters = (closest.distanceKm * 1000).round();
-        _tempTappedName = distMeters < 50
-            ? closest.name
-            : '${closest.name} (~$distMeters m dari titik)';
+      } else {
+        _tempTappedName = 'Titik (${tap.latitude.toStringAsFixed(5)}, ${tap.longitude.toStringAsFixed(5)})';
       }
     });
   }
@@ -1250,11 +1246,11 @@ class TripScreenState extends State<TripScreen> {
                                       color: Colors.white,
                                       borderRadius: BorderRadius.circular(20),
                                       child: CurrentLocationButton(
-                                        onSelected: (point) {
+                                        onSelected: (point, address) {
                                           _mapSearchFocusNode.unfocus();
                                           _teleportToPoint(
                                             point,
-                                            'Lokasi saat ini',
+                                            address,
                                           );
                                         },
                                       ),
