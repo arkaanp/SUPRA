@@ -1054,6 +1054,10 @@ class _HomeScreenState extends State<HomeScreen> {
               // 1. TOP HEADER
               // -------------------------------------------------------------
               _buildTopHeader(unreadCount),
+              for (final alert in service.notifications.where((n) =>
+                  n.rule == 'routine' && (n.expiresAt?.isAfter(DateTime.now()) ?? false)))
+                ListTile(leading: const Icon(Icons.alarm), title: Text(alert.displayTitle),
+                  subtitle: Text(alert.displayBody), onTap: widget.onNavigateToAlerts),
 
               const SizedBox(height: 12),
 

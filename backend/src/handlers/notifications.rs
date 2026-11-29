@@ -59,6 +59,7 @@ async fn visible_notifications(
     let rank = crate::alerts::severity_rank(minimum)
         .ok_or_else(|| crate::error::AppError::bad_request("Invalid news severity"))?
         as i32;
+    crate::alerts::run_scheduled_trips(state, Some(user_id)).await?;
     let rows=sqlx::query_as::<_,Notification>(
         "SELECT n.* FROM notifications n LEFT JOIN notification_preferences p ON p.user_id=n.user_id \
          WHERE n.user_id=$1 AND n.deleted_at IS NULL AND (NOT $5 OR n.is_read=FALSE) \

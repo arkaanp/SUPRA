@@ -76,6 +76,7 @@ pub async fn list_trips(
     if let Some(id) = query.user_id {
         require_self(&user, id)?;
     }
+    crate::alerts::run_scheduled_trips(&state, Some(user.id)).await?;
     let trips = sqlx::query_as::<_, Trip>(
         "SELECT * FROM trips WHERE user_id = $1 ORDER BY created_at DESC",
     )
@@ -91,6 +92,7 @@ pub async fn get_user_trips(
     ValidatedPath(user_id): ValidatedPath<Uuid>,
 ) -> AppResult<Json<Vec<Trip>>> {
     require_self(&user, user_id)?;
+    crate::alerts::run_scheduled_trips(&state, Some(user.id)).await?;
     let trips = sqlx::query_as::<_, Trip>(
         r#"
         SELECT *

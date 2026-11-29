@@ -534,6 +534,11 @@ pub(crate) async fn store_news_for_user(
 
     Ok(created)
 }
+pub async fn run_scheduled_trips(state: &AppState, user: Option<Uuid>) -> AppResult<()> {
+    sqlx::query(include_str!("routine_occurrences.sql")).bind(user).execute(&state.pool).await?;
+    Ok(())
+}
+
 pub fn start(s: AppState, c: Arc<ConditionsService>) {
     if !enabled() {
         return;
@@ -544,6 +549,9 @@ pub fn start(s: AppState, c: Arc<ConditionsService>) {
         let mut cursor = Uuid::nil();
         loop {
             interval.tick().await;
+            if let Err(error) = run_scheduled_trips(&s, None).await {
+                tracing::warn!(?error, "Scheduled trips unavailable");
+            }
             if evaluate(&s, &c, None).await.is_err() {
                 tracing::warn!("Alert evaluation failed; no synthetic notifications substituted");
             }
