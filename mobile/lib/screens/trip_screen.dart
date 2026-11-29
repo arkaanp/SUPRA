@@ -315,7 +315,8 @@ class TripScreenState extends State<TripScreen> {
       if (customName != null && customName.isNotEmpty) {
         _tempTappedName = customName;
       } else {
-        _tempTappedName = 'Titik (${tap.latitude.toStringAsFixed(5)}, ${tap.longitude.toStringAsFixed(5)})';
+        _tempTappedName =
+            'Titik (${tap.latitude.toStringAsFixed(5)}, ${tap.longitude.toStringAsFixed(5)})';
       }
     });
   }
@@ -1248,10 +1249,7 @@ class TripScreenState extends State<TripScreen> {
                                       child: CurrentLocationButton(
                                         onSelected: (point, address) {
                                           _mapSearchFocusNode.unfocus();
-                                          _teleportToPoint(
-                                            point,
-                                            address,
-                                          );
+                                          _teleportToPoint(point, address);
                                         },
                                       ),
                                     ),
@@ -1464,6 +1462,7 @@ class TripScreenState extends State<TripScreen> {
 
   Widget _buildMlPredictionToggleChip() {
     return FilterChip(
+      showCheckmark: false,
       selected: _showMlPredictions,
       label: Text(
         _showMlPredictions ? 'Prediksi ML: Aktif' : 'Prediksi ML',
