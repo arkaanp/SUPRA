@@ -3,6 +3,7 @@ import '../utils/display_text.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 
 import '../widgets/source_info_button.dart';
 
@@ -140,6 +141,68 @@ class TripScreenState extends State<TripScreen> {
   TransportMode _requestedMode = TransportMode.car;
   String? _routeKey;
   String? _activeTripId;
+  StreamSubscription<Position>? _gps;
+  LatLng? _livePoint;
+  int _gpsGeneration = 0;
+
+  void _stopGps() {
+    _gpsGeneration++;
+    _gps?.cancel();
+    _gps = null;
+    _livePoint = null;
+  }
+
+  Future<void> _startGps() async {
+    _stopGps();
+    final generation = _gpsGeneration;
+    bool current() =>
+        mounted && _isTrackingActive && generation == _gpsGeneration;
+    void unavailable() {
+      if (!current()) return;
+      setState(_stopGps);
+      _showTopNotification(
+        message: 'GPS tidak tersedia. Periksa izin dan layanan lokasi. Pratinjau tetap tersedia.',
+      );
+    }
+
+    try {
+      var permission = await Geolocator.checkPermission();
+      if (!current()) return;
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (!current()) return;
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever ||
+          !await Geolocator.isLocationServiceEnabled()) {
+        unavailable();
+        return;
+      }
+      if (!current()) return;
+      _gps =
+          Geolocator.getPositionStream(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              distanceFilter: 10,
+            ),
+          ).listen(
+            (position) {
+              if (!current()) return;
+              final point = LatLng(
+                latitude: position.latitude,
+                longitude: position.longitude,
+              );
+              setState(() => _livePoint = point);
+              _mapKey.currentState?.animateToLocation(point);
+            },
+            onError: (Object _) => unavailable(),
+            onDone: unavailable,
+            cancelOnError: true,
+          );
+    } catch (_) {
+      unavailable();
+    }
+  }
 
   // Trip History sorting state (Recent vs Frequency)
   TripHistorySort _historySort = TripHistorySort.recent;
@@ -263,6 +326,7 @@ class TripScreenState extends State<TripScreen> {
 
   @override
   void dispose() {
+    _stopGps();
     TripHistoryStore.instance.removeListener(_onTripHistoryStoreChanged);
     _topNotificationTimer?.cancel();
     _searchDebounce?.cancel();
@@ -400,6 +464,7 @@ class TripScreenState extends State<TripScreen> {
       _mapSearchController.text = place.name;
       _selectedRoute = null;
       _calculatedRoutes = [];
+      _stopGps();
       _isTrackingActive = false;
     });
     if (_pageScroll.hasClients) _pageScroll.jumpTo(0);
@@ -748,6 +813,7 @@ class TripScreenState extends State<TripScreen> {
     setState(() {
       _routeSamples = [];
       _loadingRoutes = true;
+      _stopGps();
       _isTrackingActive = false;
       _calculatedRoutes = [];
       _selectedRoute = null;
@@ -887,12 +953,12 @@ class TripScreenState extends State<TripScreen> {
       // 4. Confirmation notification displayed on top (not blocking the bottom buttons)
       if (mounted) {
         _showTopNotification(
-          message:
-              'Perjalanan tersimpan: $startName → $destName. Pratinjau rute aktif (bukan navigasi GPS langsung).',
+          message: 'Perjalanan tersimpan: $startName → $destName. Rute aktif.',
           icon: Icons.navigation_rounded,
           color: SupraTheme.brand,
         );
       }
+      unawaited(_startGps());
     } catch (e) {
       if (mounted) {
         _showTopNotification(
@@ -940,7 +1006,7 @@ class TripScreenState extends State<TripScreen> {
             ],
           ),
           content: Text(
-            'Tutup pratinjau rute ke ${_destination.text}? Perjalanan yang dikonfirmasi tetap tersimpan di riwayat. Navigasi GPS langsung belum tersedia.',
+            'Tutup pratinjau rute ke ${_destination.text}? Perjalanan yang dikonfirmasi tetap tersimpan di riwayat. Pelacakan lokasi akan berhenti.',
             style: const TextStyle(
               fontSize: 13,
               color: SupraTheme.textSecondary,
@@ -1016,6 +1082,7 @@ class TripScreenState extends State<TripScreen> {
     }
     if (!mounted) return;
     setState(() {
+      _stopGps();
       _isTrackingActive = false;
     });
     final routeWaypoints =
@@ -1117,11 +1184,16 @@ class TripScreenState extends State<TripScreen> {
                                 : (_destCoord ?? _startCoord),
                             secondaryLocation: _isPickingOnMap
                                 ? null
-                                : (_destCoord != null ? _startCoord : null),
+                                : (_livePoint ??
+                                      (_destCoord != null
+                                          ? _startCoord
+                                          : null)),
                             selectedLabel: _isPickingOnMap
                                 ? (_isPickingStart ? 'S' : 'D')
                                 : (_destCoord != null ? 'D' : 'S'),
-                            secondaryLabel: _isPickingOnMap ? null : 'S',
+                            secondaryLabel: _isPickingOnMap
+                                ? null
+                                : (_livePoint == null ? 'S' : 'GPS'),
                             routeWaypoints: _selectedRoute?.waypoints,
                             routeStartName: _start.text,
                             routeDestinationName: _destination.text,
@@ -1730,6 +1802,7 @@ class TripScreenState extends State<TripScreen> {
                     setState(() {
                       _calculatedRoutes = [];
                       _selectedRoute = null;
+                      _stopGps();
                       _isTrackingActive = false;
                     });
                   },
@@ -1767,7 +1840,9 @@ class TripScreenState extends State<TripScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Pratinjau rute (bukan GPS langsung): ${_destination.text}',
+                        _livePoint == null
+                            ? 'Pratinjau rute: ${_destination.text}'
+                            : 'GPS aktif · ${_livePoint!.distanceTo(_destCoord!).toStringAsFixed(1)} km garis lurus ke tujuan',
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
