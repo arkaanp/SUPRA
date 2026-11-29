@@ -438,6 +438,18 @@ async fn migrated_schema_enforces_user_boundaries() {
     assert_eq!(status, StatusCode::OK, "{routine}");
     let routine_id = routine["id"].as_str().unwrap();
 
+    let scheduled_id = Uuid::parse_str(routine_id).unwrap();
+    sqlx::query("UPDATE routine_trips SET created_at=now()-interval '1 day', weekdays=ARRAY[0,1,2,3,4,5,6]::smallint[], departure_minute=extract(hour from now() at time zone 'Asia/Jakarta')::int*60+extract(minute from now() at time zone 'Asia/Jakarta')::int, enabled=true, alerts_enabled=true WHERE id=$1")
+        .bind(scheduled_id).execute(&state.pool).await.unwrap();
+    for _ in 0..2 {
+        crate::alerts::run_scheduled_trips(&state, Some(alice)).await.unwrap();
+    }
+    let occurrences: i64 = sqlx::query_scalar("SELECT count(*) FROM trips WHERE scheduled_routine_id=$1")
+        .bind(scheduled_id).fetch_one(&state.pool).await.unwrap();
+    let reminders: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id=$1 AND context->>'rule'='routine'")
+        .bind(alice).fetch_one(&state.pool).await.unwrap();
+    assert_eq!((occurrences, reminders), (1, 1));
+
     let (status, b_routines) = request(&app, &token_b, "GET", "/api/routines", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(b_routines.as_array().unwrap().len(), 0);

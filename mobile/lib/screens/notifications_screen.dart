@@ -58,6 +58,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     _selectedIds.retainAll(visible);
   }
 
+  Timer? _routineRefresh;
   late NotificationPreference _preferences;
   late NotificationPreference _observedPreferences;
   String? _observedUser;
@@ -79,6 +80,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     _newsMinimum = _preferences.newsMinSeverity;
     _preferenceSource.addListener(_onPreferencesChanged);
     _refresh();
+    if (widget.loadNotifications == null) {
+      _routineRefresh = Timer.periodic(const Duration(minutes: 1), (_) {
+        if (mounted && !_loading) unawaited(_refresh(showLoading: false));
+      });
+    }
   }
 
   void _onPreferencesChanged() {
@@ -122,6 +128,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   @override
   void dispose() {
+    _routineRefresh?.cancel();
     _preferenceSource.removeListener(_onPreferencesChanged);
     super.dispose();
   }
